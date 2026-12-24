@@ -89,7 +89,7 @@ caller. The demo uses this ID to scope payment reads and idempotency keys.
 | Same client, key, and valid body again | `200` with the original payment ID and current state |
 | Same client and key with a different valid body | `422` |
 | Insufficient funds | `422`; the key is available for a later request |
-| `GET /payments/{id}` as the original client | `200` with the payment, deadline, and posting history |
+| `GET /payments/{id}` as the original client | `200` with the payment, deadline, review flag, and posting history |
 
 An example JSON body for `POST /payments` uses a funded test account ID.
 Send `amountPaise` as a positive JSON integer and use `Content-Type: application/json`.
@@ -126,7 +126,7 @@ The ledger settles a hold on `CREDITED` and refunds on `DECLINED`. A missing,
 invalid, or `NOT_FOUND` reply leaves the payment `UNKNOWN` and the funds in
 transit. The outbox row's `sent_at` records that the ledger finished its
 dispatch attempt. Bank receipt is tracked separately by the payment outcome.
-The Step 5 resolver will check `UNKNOWN` payments after dispatch.
+The resolver checks `UNKNOWN` payments after dispatch.
 
 ### Run the two applications locally
 
@@ -153,6 +153,33 @@ as JSON, then restart the ledger with the worker enabled.
 The simulator also accepts `DECLINE`, `DELAY_CREDIT`,
 `SILENT_BEFORE_CREDIT`, and `CREDIT` as fault modes. A simulator restart
 clears fault settings while its recorded bank outcomes stay in PostgreSQL.
+
+## Step 5 · Unknown payment resolver
+
+Run the tests with Docker Desktop running.
+
+```sh
+./mvnw test
+```
+
+The resolver claims a due `UNKNOWN` payment and checks the bank by payment ID.
+The database keeps the next check time, so polling resumes after a restart.
+
+| Bank answer | Resolver action |
+| --- | --- |
+| `CREDITED` | Settle the hold and mark the payment `PAID`. |
+| `DECLINED` | Return the hold to the sender and mark the payment `REFUNDED`. |
+| `NOT_FOUND` | Resend the original credit with the same bank reference and apply any final answer. |
+| Timeout or unreadable reply | Leave the money held and schedule another check. |
+
+After an inconclusive check, the wait starts at 2 seconds and doubles up to
+5 minutes. An overdue `UNKNOWN` payment shows `reviewRequired: true` in
+the payment response. Checks continue while the payment is overdue.
+
+The tests cover recovery from a lost reply, a late credit after `NOT_FOUND`,
+an explicit final decline, a bank outage, and a ledger restart. They also
+check that an older resolver claim cannot apply an answer after a newer
+resolver takes over.
 
 ## AI disclosure
 

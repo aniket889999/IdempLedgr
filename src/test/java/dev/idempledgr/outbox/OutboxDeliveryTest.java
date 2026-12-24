@@ -5,6 +5,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -14,6 +15,9 @@ import dev.idempledgr.bank.BankClient;
 import dev.idempledgr.bank.BankProtocol.Credit;
 import dev.idempledgr.bank.BankProtocol.Outcome;
 import dev.idempledgr.outbox.OutboxStore.Claim;
+import dev.idempledgr.resolver.ResolutionStore;
+import dev.idempledgr.resolver.ResolutionStore.Check;
+import dev.idempledgr.resolver.UnknownPaymentResolver;
 import dev.idempledgrbank.BankSimulatorApplication;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -48,6 +52,8 @@ class OutboxDeliveryTest {
     void startBothApplications() {
         bank = start(BankSimulatorApplication.class);
         ledger = startLedger(false);
+        // Some earlier cases intentionally leave funds held. Pause only those fixtures.
+        jdbc().sql("UPDATE payments SET next_check_at = NULL WHERE state = 'UNKNOWN'").update();
     }
 
     @AfterEach
@@ -171,11 +177,164 @@ class OutboxDeliveryTest {
         assertBankCreditedOnce(payment);
     }
 
+    @Test
+    void resolverConfirmsCreditAfterTheReplyWasLost() throws Exception {
+        SubmittedPayment payment = unresolvedPayment("DROP_REPLY_AFTER_CREDIT", FAULT_DELAY);
+        assertBankCreditedOnce(payment);
+
+        makeResolutionDue(payment);
+        resolver().resolveNext();
+
+        assertPaid(payment);
+        assertThat(receivedReplies(payment)).singleElement().asString().contains("CREDITED");
+        assertThat(resolutionAttempts(payment)).isEqualTo(1);
+    }
+
+    @Test
+    void resolverResendsSameCreditAfterNotFound() throws Exception {
+        SubmittedPayment payment = unresolvedPayment("SILENT_BEFORE_CREDIT", FAULT_DELAY);
+        assertThat(bankOutcome(payment)).isEqualTo("NOT_FOUND");
+        fault(payment, "CREDIT", Duration.ZERO);
+
+        makeResolutionDue(payment);
+        resolver().resolveNext();
+
+        assertPaid(payment);
+        assertThat(receivedReplies(payment)).satisfiesExactly(
+                reply -> assertThat(reply).contains("NOT_FOUND"),
+                reply -> assertThat(reply).contains("CREDITED"));
+    }
+
+    @Test
+    void lateCreditAfterNotFoundNeverRefunds() throws Exception {
+        SubmittedPayment payment = unresolvedPayment("DELAY_CREDIT", Duration.ofSeconds(5));
+        fault(payment, "SILENT_BEFORE_CREDIT", FAULT_DELAY);
+
+        makeResolutionDue(payment);
+        resolver().resolveNext();
+
+        assertThat(receivedReplies(payment)).singleElement().asString().contains("NOT_FOUND");
+        assertUnknownWithMoneyHeld(payment);
+        await().atMost(WAIT_FOR_RECOVERY).untilAsserted(() -> assertBankCreditedOnce(payment));
+
+        makeResolutionDue(payment);
+        resolver().resolveNext();
+
+        assertPaid(payment);
+    }
+
+    @Test
+    void resolverRefundsOnceAfterAnExplicitFinalDecline() throws Exception {
+        SubmittedPayment payment = unresolvedPayment("SILENT_BEFORE_CREDIT", FAULT_DELAY);
+        fault(payment, "DECLINE", Duration.ZERO);
+        HttpResponse<String> reply = bankCredit(new Credit(payment.id(), payment.recipient(), AMOUNT));
+        assertThat(reply.statusCode()).as(reply.body()).isEqualTo(200);
+        assertThat(bankOutcome(payment)).isEqualTo("DECLINED");
+        assertUnknownWithMoneyHeld(payment);
+
+        makeResolutionDue(payment);
+        resolver().resolveNext();
+        resolver().resolveNext();
+
+        assertThat(state(payment)).isEqualTo("REFUNDED");
+        assertThat(balance(payment)).isEqualTo(OPENING_BALANCE);
+        assertThat(ledgerLines(payment, "REFUND")).isEqualTo(2);
+        assertThat(ledgerLines(payment, "SETTLE")).isZero();
+        assertThat(resolutionAttempts(payment)).isEqualTo(1);
+        assertThat(receivedReplies(payment)).singleElement().asString().contains("DECLINED");
+    }
+
+    @Test
+    void unavailableBankBacksOffAndOverduePaymentStaysHeldForReview() throws Exception {
+        SubmittedPayment payment = unresolvedPayment("SILENT_BEFORE_CREDIT", FAULT_DELAY);
+        bank.close();
+
+        makeResolutionDue(payment);
+        OffsetDateTime firstCheckStarted = OffsetDateTime.now();
+        resolver().resolveNext();
+        OffsetDateTime firstRetryAt = nextCheckAt(payment);
+        assertThat(firstRetryAt).isAfter(firstCheckStarted.plusSeconds(1));
+        makeResolutionDue(payment);
+        resolver().resolveNext();
+
+        assertThat(nextCheckAt(payment)).isAfter(firstRetryAt.plusSeconds(1));
+        assertThat(resolutionAttempts(payment)).isEqualTo(2);
+        assertUnknownWithMoneyHeld(payment);
+        assertThat(receivedReplies(payment)).isEmpty();
+        jdbc().sql("UPDATE payments SET deadline_at = CURRENT_TIMESTAMP - INTERVAL '1 second' WHERE id = :id")
+                .param("id", payment.id()).update();
+
+        HttpResponse<String> response = send(request(ledger, "/payments/" + payment.id())
+                .header("X-Client-Id", payment.client().toString()).GET());
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+        assertThat(json().readTree(response.body()).path("payment").path("reviewRequired").booleanValue()).isTrue();
+        assertUnknownWithMoneyHeld(payment);
+    }
+
+    @Test
+    void scheduledResolverContinuesCheckingAfterLedgerRestart() throws Exception {
+        SubmittedPayment payment = unresolvedPayment("DROP_REPLY_AFTER_CREDIT", FAULT_DELAY);
+        assertBankCreditedOnce(payment);
+
+        ledger.close();
+        ledger = startLedger(false, true);
+
+        await().atMost(WAIT_FOR_RECOVERY).untilAsserted(() -> assertPaid(payment));
+    }
+
+    @Test
+    void expiredResolutionClaimCannotCompleteOverANewerClaim() throws Exception {
+        SubmittedPayment payment = unresolvedPayment("DROP_REPLY_AFTER_CREDIT", FAULT_DELAY);
+        ResolutionStore store = ledger.getBean(ResolutionStore.class);
+        makeResolutionDue(payment);
+        Check original = store.claimNext().orElseThrow();
+        assertThat(store.claimNext()).isEmpty();
+        BankClient.Attempt status = ledger.getBean(BankClient.class).checkStatus(payment.id());
+        assertThat(status.outcome()).isEqualTo(Outcome.CREDITED);
+        makeResolutionDue(payment);
+        Check replacement = store.claimNext().orElseThrow();
+
+        assertThat(replacement.attempt()).isGreaterThan(original.attempt());
+        assertThat(store.complete(original, List.of(status))).isFalse();
+        assertUnknownWithMoneyHeld(payment);
+        assertThat(store.complete(replacement, List.of(status))).isTrue();
+        assertPaid(payment);
+    }
+
+    private SubmittedPayment unresolvedPayment(String mode, Duration delay) throws Exception {
+        SubmittedPayment payment = submitPayment();
+        fault(payment, mode, delay);
+        worker().dispatchNext();
+        assertUnknownWithMoneyHeld(payment);
+        return payment;
+    }
+
+    private void makeResolutionDue(SubmittedPayment payment) {
+        jdbc().sql("UPDATE payments SET next_check_at = CURRENT_TIMESTAMP WHERE id = :id")
+                .param("id", payment.id()).update();
+    }
+
+    private OffsetDateTime nextCheckAt(SubmittedPayment payment) {
+        return jdbc().sql("SELECT next_check_at FROM payments WHERE id = :id")
+                .param("id", payment.id()).query(OffsetDateTime.class).single();
+    }
+
+    private long resolutionAttempts(SubmittedPayment payment) {
+        return jdbc().sql("SELECT resolution_attempts FROM payments WHERE id = :id")
+                .param("id", payment.id()).query(Long.class).single();
+    }
+
     private ConfigurableApplicationContext startLedger(boolean schedule) {
+        return startLedger(schedule, false);
+    }
+
+    private ConfigurableApplicationContext startLedger(boolean schedule, boolean resolutionScheduled) {
         return start(IdempLedgrApplication.class,
                 "--idempledgr.outbox.enabled=" + schedule,
                 "--idempledgr.outbox.lease=3s",
                 "--idempledgr.outbox.poll-interval=50ms",
+                "--idempledgr.resolver.enabled=" + resolutionScheduled,
+                "--idempledgr.resolver.poll-interval=50ms",
                 "--idempledgr.bank.timeout=800ms",
                 "--idempledgr.bank.base-url=" + url(bank, ""));
     }
@@ -196,6 +355,7 @@ class OutboxDeliveryTest {
 
     private SubmittedPayment submitPayment() throws Exception {
         UUID sender = UUID.randomUUID();
+        UUID client = UUID.randomUUID();
         String recipient = "receiver-" + sender;
         jdbc().sql("INSERT INTO accounts (id, kind, balance_paise) VALUES (:id, 'CUSTOMER', :balance)")
                 .param("id", sender).param("balance", OPENING_BALANCE).update();
@@ -203,12 +363,12 @@ class OutboxDeliveryTest {
                 {"senderAccountId":"%s","recipientReference":"%s","amountPaise":%d}
                 """.formatted(sender, recipient, AMOUNT);
         HttpResponse<String> response = send(request(ledger, "/payments")
-                .header("X-Client-Id", UUID.randomUUID().toString())
+                .header("X-Client-Id", client.toString())
                 .header("Idempotency-Key", "outbox-test")
                 .POST(HttpRequest.BodyPublishers.ofString(body)));
         assertThat(response.statusCode()).as(response.body()).isEqualTo(201);
         UUID paymentId = UUID.fromString(json().readTree(response.body()).get("id").stringValue());
-        return new SubmittedPayment(paymentId, sender, recipient);
+        return new SubmittedPayment(paymentId, sender, recipient, client);
     }
 
     private void fault(SubmittedPayment payment, String mode, Duration delay) throws Exception {
@@ -313,5 +473,9 @@ class OutboxDeliveryTest {
         return ledger.getBean(OutboxWorker.class);
     }
 
-    private record SubmittedPayment(UUID id, UUID sender, String recipient) {}
+    private UnknownPaymentResolver resolver() {
+        return ledger.getBean(UnknownPaymentResolver.class);
+    }
+
+    private record SubmittedPayment(UUID id, UUID sender, String recipient, UUID client) {}
 }

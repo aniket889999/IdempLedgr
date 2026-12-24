@@ -36,7 +36,7 @@ import tools.jackson.databind.ObjectMapper;
 import static org.assertj.core.api.Assertions.assertThat;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = "idempledgr.outbox.enabled=false")
+        properties = {"idempledgr.outbox.enabled=false", "idempledgr.resolver.enabled=false"})
 @Testcontainers
 class PaymentApiTest {
     private static final int MAX_IN_FLIGHT_REQUESTS = 100;

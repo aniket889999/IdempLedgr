@@ -68,3 +68,19 @@ Codex authored or updated these files.
 - `src/test/java/dev/idempledgr/payment/PaymentApiTest.java`
 - `README.md`
 - `AI_DISCLOSURE.md`
+
+## Step 5 · Unknown payment resolver
+
+Codex authored or updated these files.
+
+- `src/main/java/dev/idempledgr/bank/BankClient.java`
+- `src/main/java/dev/idempledgr/payment/PaymentService.java`
+- `src/main/java/dev/idempledgr/resolver/ResolutionPoller.java`
+- `src/main/java/dev/idempledgr/resolver/ResolutionStore.java`
+- `src/main/java/dev/idempledgr/resolver/UnknownPaymentResolver.java`
+- `src/main/resources/db/migration/V3__schedule_unknown_resolution.sql`
+- `src/test/java/dev/idempledgr/ledger/LedgerPostingsTest.java`
+- `src/test/java/dev/idempledgr/outbox/OutboxDeliveryTest.java`
+- `src/test/java/dev/idempledgr/payment/PaymentApiTest.java`
+- `README.md`
+- `AI_DISCLOSURE.md`

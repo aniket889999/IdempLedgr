@@ -22,7 +22,8 @@ import org.springframework.web.server.ResponseStatusException;
 @Service
 public class PaymentService {
     private static final String PAYMENT_COLUMNS = """
-            id, sender_account_id, recipient_reference, amount_paise, state, created_at, deadline_at
+            id, sender_account_id, recipient_reference, amount_paise, state, created_at, deadline_at,
+            (state = 'UNKNOWN' AND deadline_at <= CURRENT_TIMESTAMP) AS review_required
             """;
 
     private final JdbcClient jdbc;
@@ -123,7 +124,8 @@ public class PaymentService {
                 row.getLong("amount_paise"),
                 row.getString("state"),
                 row.getObject("created_at", OffsetDateTime.class),
-                row.getObject("deadline_at", OffsetDateTime.class));
+                row.getObject("deadline_at", OffsetDateTime.class),
+                row.getBoolean("review_required"));
     }
 
     private static byte[] hash(Draft draft) {
@@ -139,7 +141,7 @@ public class PaymentService {
     record Draft(UUID senderAccountId, String recipientReference, long amountPaise) {}
 
     record Payment(UUID id, UUID senderAccountId, String recipientReference, long amountPaise,
-                   String state, OffsetDateTime createdAt, OffsetDateTime deadlineAt) {}
+                   String state, OffsetDateTime createdAt, OffsetDateTime deadlineAt, boolean reviewRequired) {}
 
     record Posting(String type, OffsetDateTime postedAt) {}
 
