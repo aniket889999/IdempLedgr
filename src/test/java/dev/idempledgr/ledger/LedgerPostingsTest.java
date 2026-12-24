@@ -18,7 +18,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-@SpringBootTest
+@SpringBootTest(properties = "idempledgr.outbox.enabled=false")
 @Testcontainers
 class LedgerPostingsTest {
     private static final long OPENING_BALANCE = 10_000L;

@@ -108,6 +108,52 @@ The winning request locks the sender's row before checking funds. The payment,
 debit, ledger posting, and outbox row commit together. The demo deadline is
 24 hours from submission.
 
+## Step 4 · Bank simulator and outbox worker
+
+Run the tests with Docker Desktop running.
+
+```sh
+./mvnw test
+```
+
+The worker briefly claims an outbox row in PostgreSQL, then sends its credit over
+HTTP. If the worker stops before recording the result, the claim expires and
+another worker sends the same payment ID as the bank reference. The simulator
+stores one final answer per reference. Its `CREDITED` row also represents the
+receiver's simulated credit.
+
+The ledger settles a hold on `CREDITED` and refunds on `DECLINED`. A missing,
+invalid, or `NOT_FOUND` reply leaves the payment `UNKNOWN` and the funds in
+transit. The outbox row's `sent_at` records that the ledger finished its
+dispatch attempt. Bank receipt is tracked separately by the payment outcome.
+The Step 5 resolver will check `UNKNOWN` payments after dispatch.
+
+### Run the two applications locally
+
+Build the executable jars with `./mvnw package`. Set
+`SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, and
+`SPRING_DATASOURCE_PASSWORD` to a disposable PostgreSQL 18 database. Both
+applications can use the same database. The simulator uses a separate
+`bank_simulator` schema and migration history.
+
+Run each command in its own terminal with those settings.
+
+```sh
+java -jar target/idemp-ledgr-0.1.0-SNAPSHOT-bank-simulator.jar
+java -jar target/idemp-ledgr-0.1.0-SNAPSHOT.jar
+```
+
+The bank simulator listens on `127.0.0.1:8081` by default. Its
+`GET /credits/{reference}` returns the saved outcome or `NOT_FOUND`. To test a
+fault, start the ledger with `--idempledgr.outbox.enabled=false`, submit a
+payment, and use its ID in `PUT /faults/{reference}` on the simulator.
+For example, send `{"mode":"DROP_REPLY_AFTER_CREDIT","delayMillis":5000}`
+as JSON, then restart the ledger with the worker enabled.
+
+The simulator also accepts `DECLINE`, `DELAY_CREDIT`,
+`SILENT_BEFORE_CREDIT`, and `CREDIT` as fault modes. A simulator restart
+clears fault settings while its recorded bank outcomes stay in PostgreSQL.
+
 ## AI disclosure
 
 See [AI_DISCLOSURE.md](AI_DISCLOSURE.md) for the files authored with AI assistance.

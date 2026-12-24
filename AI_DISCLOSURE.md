@@ -44,3 +44,27 @@ Codex authored or updated these files.
 - `src/test/java/dev/idempledgr/payment/PaymentApiTest.java`
 - `README.md`
 - `AI_DISCLOSURE.md`
+
+## Step 4 · Bank simulator and outbox worker
+
+Codex authored or updated these files.
+
+- `pom.xml`
+- `src/main/java/dev/idempledgr/IdempLedgrApplication.java`
+- `src/main/java/dev/idempledgr/bank/BankClient.java`
+- `src/main/java/dev/idempledgr/bank/BankProtocol.java`
+- `src/main/java/dev/idempledgr/outbox/OutboxPoller.java`
+- `src/main/java/dev/idempledgr/outbox/OutboxStore.java`
+- `src/main/java/dev/idempledgr/outbox/OutboxWorker.java`
+- `src/main/java/dev/idempledgr/outbox/PaymentOutcomes.java`
+- `src/main/java/dev/idempledgrbank/BankCreditStore.java`
+- `src/main/java/dev/idempledgrbank/BankSimulatorApplication.java`
+- `src/main/java/dev/idempledgrbank/BankSimulatorController.java`
+- `src/main/resources/bank-simulator.properties`
+- `src/main/resources/db/bank-simulator/V1__create_credit_results.sql`
+- `src/main/resources/db/migration/V2__claim_outbox_deliveries.sql`
+- `src/test/java/dev/idempledgr/ledger/LedgerPostingsTest.java`
+- `src/test/java/dev/idempledgr/outbox/OutboxDeliveryTest.java`
+- `src/test/java/dev/idempledgr/payment/PaymentApiTest.java`
+- `README.md`
+- `AI_DISCLOSURE.md`

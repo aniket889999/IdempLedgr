@@ -59,6 +59,24 @@
             <plugin>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>repackage</id>
+                        <configuration>
+                            <mainClass>dev.idempledgr.IdempLedgrApplication</mainClass>
+                        </configuration>
+                    </execution>
+                    <execution>
+                        <id>repackage-bank-simulator</id>
+                        <goals>
+                            <goal>repackage</goal>
+                        </goals>
+                        <configuration>
+                            <mainClass>dev.idempledgrbank.BankSimulatorApplication</mainClass>
+                            <classifier>bank-simulator</classifier>
+                        </configuration>
+                    </execution>
+                </executions>
             </plugin>
         </plugins>
     </build>
