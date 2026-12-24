@@ -121,5 +121,6 @@ Codex authored or updated these files.
 - `monitoring/grafana/provisioning/dashboards/idempledgr.yml`
 - `monitoring/grafana/dashboards/idempledgr.json`
 - `load/payments.js`
+- `load/results.md`
 - `README.md`
 - `AI_DISCLOSURE.md`

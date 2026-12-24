@@ -231,10 +231,11 @@ so Docker Desktop can reach it. From the project root, start Toxiproxy and the
 ledger.
 
 ```sh
-docker run -d --rm --name idempledgr-proxy \
+docker create --rm --name idempledgr-proxy \
   -p 127.0.0.1:8474:8474 -p 127.0.0.1:8666:8666 \
-  -v "$PWD/monitoring/toxiproxy.json:/etc/toxiproxy.json:ro" \
-  ghcr.io/shopify/toxiproxy:2.12.0 -host 0.0.0.0 -config /etc/toxiproxy.json
+  ghcr.io/shopify/toxiproxy:2.12.0 -host 0.0.0.0 -config /toxiproxy.json
+docker cp monitoring/toxiproxy.json idempledgr-proxy:/toxiproxy.json
+docker start idempledgr-proxy
 
 java -jar target/idemp-ledgr-0.1.0-SNAPSHOT.jar \
   --idempledgr.demo.enabled=true --idempledgr.bank.base-url=http://127.0.0.1:8666
@@ -256,17 +257,19 @@ latest 100 statement lines and the account balance.
 ```sh
 docker network create idempledgr-monitoring
 
-docker run -d --rm --name idempledgr-prometheus --network idempledgr-monitoring \
+docker create --rm --name idempledgr-prometheus --network idempledgr-monitoring \
   --network-alias prometheus -p 127.0.0.1:9090:9090 \
-  -v "$PWD/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro" \
   prom/prometheus:v3.5.2
+docker cp monitoring/prometheus.yml idempledgr-prometheus:/etc/prometheus/prometheus.yml
+docker start idempledgr-prometheus
 
-docker run -d --rm --name idempledgr-grafana --network idempledgr-monitoring \
+docker create --rm --name idempledgr-grafana --network idempledgr-monitoring \
   -p 127.0.0.1:3000:3000 -e GF_AUTH_ANONYMOUS_ENABLED=true \
   -e GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer \
-  -v "$PWD/monitoring/grafana/provisioning:/etc/grafana/provisioning:ro" \
-  -v "$PWD/monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro" \
   grafana/grafana:12.4.0
+docker cp monitoring/grafana/provisioning/. idempledgr-grafana:/etc/grafana/provisioning/
+docker cp monitoring/grafana/dashboards idempledgr-grafana:/var/lib/grafana/dashboards
+docker start idempledgr-grafana
 ```
 
 Open the [IdempLedgr Grafana dashboard](http://127.0.0.1:3000/d/idempledgr).
@@ -278,14 +281,16 @@ payments, invariant violations, accepted payments per second, and p95 latency.
 With the bank link online and demo mode enabled, run k6 from the project root.
 
 ```sh
-docker run --rm -v "$PWD/load:/scripts:ro" grafana/k6:1.3.0 \
-  run --quiet -e BASE_URL=http://host.docker.internal:8080 /scripts/payments.js
+docker run --rm -i grafana/k6:1.3.0 \
+  run --quiet -e BASE_URL=http://host.docker.internal:8080 - < load/payments.js
 ```
 
 The benchmark sends 1,000 payments across ten synthetic accounts with 20 virtual
 users. The script checks that every payment is accepted and that the total funds
 and ledger invariants hold after the run. The p95 is the duration of the payment
 POST, which acknowledges the ledger commit.
+
+See the [recorded run](load/results.md) for the measured results and hardware.
 
 To stop the monitoring and network-fault containers, run
 `docker stop idempledgr-grafana idempledgr-prometheus idempledgr-proxy`.
