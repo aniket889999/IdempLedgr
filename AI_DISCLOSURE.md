@@ -32,3 +32,15 @@ Codex authored or updated these files.
 
 The Apache Maven Wrapper plugin generated `mvnw`, `mvnw.cmd`, and
 `.mvn/wrapper/maven-wrapper.properties`.
+
+## Step 3 · Payment API
+
+Codex authored or updated these files.
+
+- `pom.xml`
+- `src/main/java/dev/idempledgr/payment/PaymentController.java`
+- `src/main/java/dev/idempledgr/payment/PaymentService.java`
+- `src/main/resources/application.properties`
+- `src/test/java/dev/idempledgr/payment/PaymentApiTest.java`
+- `README.md`
+- `AI_DISCLOSURE.md`

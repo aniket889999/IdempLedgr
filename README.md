@@ -66,6 +66,47 @@ the outbox row. A failed check rolls back the whole transaction. The payment ID
 is the stable bank reference. The tests supply simulated bank outcomes. Sending
 requests to the simulator and reading replies are later build steps.
 
+## Step 3 · Payment API
+
+Run the HTTP and ledger tests with Docker Desktop running.
+
+```sh
+./mvnw test
+```
+
+The tests start the web application and PostgreSQL 18. They send 100 concurrent
+copies of one payment, then test 1,000 concurrent requests across ten funded
+accounts. The first test expects one debit and one payment ID. The second checks
+that every sender's balance stays nonnegative and the total money is conserved.
+
+Both endpoints take an `X-Client-Id` header containing a UUID for the simulated
+caller. The demo uses this ID to scope payment reads and idempotency keys.
+
+| Request | Result |
+| --- | --- |
+| `POST /payments` with a new `Idempotency-Key` and sufficient funds | `201` with a `PENDING` payment and its `Location` |
+| Same client, key, and valid body again | `200` with the original payment ID and current state |
+| Same client and key with a different valid body | `422` |
+| Insufficient funds | `422`; the key is available for a later request |
+| `GET /payments/{id}` as the original client | `200` with the payment, deadline, and posting history |
+
+An example JSON body for `POST /payments` uses a funded test account ID.
+Send `amountPaise` as a positive JSON integer and use `Content-Type: application/json`.
+
+```json
+{
+  "senderAccountId": "11111111-1111-1111-1111-111111111111",
+  "recipientReference": "demo-receiver",
+  "amountPaise": 3500
+}
+```
+
+PostgreSQL's unique key lets one request insert the payment. A competing request
+reads the winner in a new SQL statement and compares the stored request hash.
+The winning request locks the sender's row before checking funds. The payment,
+debit, ledger posting, and outbox row commit together. The demo deadline is
+24 hours from submission.
+
 ## AI disclosure
 
 See [AI_DISCLOSURE.md](AI_DISCLOSURE.md) for the files authored with AI assistance.

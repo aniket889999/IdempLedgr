@@ -1,0 +1,340 @@
+package dev.idempledgr.payment;
+
+import java.math.BigDecimal;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.IntStream;
+
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@Testcontainers
+class PaymentApiTest {
+    private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(45);
+    private static final HttpClient HTTP = HttpClient.newBuilder()
+            .version(HttpClient.Version.HTTP_1_1)
+            .connectTimeout(Duration.ofSeconds(10))
+            .build();
+
+    @Container
+    private static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:18-alpine");
+
+    @DynamicPropertySource
+    static void configureDatabase(DynamicPropertyRegistry properties) {
+        properties.add("spring.datasource.url", POSTGRES::getJdbcUrl);
+        properties.add("spring.datasource.username", POSTGRES::getUsername);
+        properties.add("spring.datasource.password", POSTGRES::getPassword);
+    }
+
+    @AfterAll
+    static void closeHttpClient() {
+        HTTP.close();
+    }
+
+    @LocalServerPort
+    private int port;
+
+    @Autowired
+    private JdbcClient jdbc;
+
+    @Autowired
+    private ObjectMapper json;
+
+    @Test
+    void oneHundredConcurrentRetriesDebitOnceAndReturnOnePaymentId() throws Exception {
+        UUID client = UUID.randomUUID();
+        UUID sender = openAccount(100L);
+        HttpRequest retry = paymentRequest(client, "same-payment", sender, "100");
+        List<HttpRequest> requests = IntStream.range(0, 100).mapToObj(index -> retry).toList();
+
+        List<HttpResponse<String>> responses = sendConcurrently(requests);
+
+        assertThat(responses).allSatisfy(response -> assertThat(response.statusCode())
+                .as(response.body()).isIn(200, 201));
+        assertThat(responses.stream().filter(response -> response.statusCode() == 201).count()).isEqualTo(1);
+        assertThat(responses.stream().map(this::body).map(payment -> payment.get("id").asText()).distinct())
+                .hasSize(1);
+        assertThat(balance(sender)).isZero();
+        assertFootprint(client, 1);
+    }
+
+    @Test
+    void oneThousandConcurrentPaymentsConserveMoneyAndNeverOverdraw() throws Exception {
+        UUID client = UUID.randomUUID();
+        long openingBalance = 1_003L;
+        long amount = 20L;
+        List<UUID> senders = IntStream.range(0, 10).mapToObj(index -> openAccount(openingBalance)).toList();
+        List<HttpRequest> requests = IntStream.range(0, 1_000)
+                .mapToObj(index -> paymentRequest(client, "race-" + index,
+                        senders.get(index % senders.size()), Long.toString(amount)))
+                .toList();
+
+        List<HttpResponse<String>> responses = sendConcurrently(requests);
+
+        assertThat(responses).allSatisfy(response -> {
+            assertThat(response.statusCode()).as(response.body()).isIn(201, 422);
+            if (response.statusCode() == 422) {
+                assertThat(body(response).get("detail").asText()).isEqualTo("Insufficient funds");
+            }
+        });
+        long accepted = responses.stream().filter(response -> response.statusCode() == 201).count();
+        assertThat(accepted).isEqualTo(500);
+        assertThat(senders).allSatisfy(sender -> assertThat(balance(sender)).isEqualTo(3L));
+        assertFootprint(client, accepted);
+
+        BigDecimal customerFunds = jdbc.sql("""
+                SELECT SUM(balance_paise) FROM accounts WHERE id IN (:senders)
+                """)
+                .param("senders", senders).query(BigDecimal.class).single();
+        BigDecimal moneyHeld = jdbc.sql("""
+                SELECT SUM(e.delta_paise)
+                FROM ledger_entries e
+                JOIN payments p ON p.id = e.payment_id
+                JOIN accounts a ON a.id = e.account_id
+                WHERE p.client_id = :client AND a.kind = 'IN_TRANSIT'
+                """)
+                .param("client", client).query(BigDecimal.class).single();
+        assertThat(moneyHeld).isEqualByComparingTo(BigDecimal.valueOf(accepted * amount));
+        assertThat(customerFunds.add(moneyHeld))
+                .isEqualByComparingTo(BigDecimal.valueOf(senders.size() * openingBalance));
+    }
+
+    @Test
+    void sameKeyWithDifferentAmountReturns422WithoutMovingMoneyAgain() throws Exception {
+        UUID client = UUID.randomUUID();
+        UUID sender = openAccount(100L);
+        HttpResponse<String> original = send(paymentRequest(client, "edit-amount", sender, "30"));
+        assertThat(original.statusCode()).as(original.body()).isEqualTo(201);
+
+        HttpResponse<String> changed = send(paymentRequest(client, "edit-amount", sender, "31"));
+
+        assertThat(changed.statusCode()).isEqualTo(422);
+        assertThat(body(changed).get("detail").asText()).contains("different request");
+        assertThat(balance(sender)).isEqualTo(70L);
+        assertFootprint(client, 1);
+    }
+
+    @Test
+    void concurrentDifferentRequestsThatShareAKeyProduceOnlyOnePayment() throws Exception {
+        UUID client = UUID.randomUUID();
+        UUID firstSender = openAccount(100L);
+        UUID secondSender = openAccount(100L);
+        List<HttpResponse<String>> responses = sendConcurrently(List.of(
+                paymentRequest(client, "racing-key", firstSender, "30"),
+                paymentRequest(client, "racing-key", secondSender, "30")));
+
+        assertThat(responses.stream().map(HttpResponse::statusCode)).containsExactlyInAnyOrder(201, 422);
+        HttpResponse<String> conflict = responses.stream()
+                .filter(response -> response.statusCode() == 422).findFirst().orElseThrow();
+        assertThat(body(conflict).get("detail").asText()).contains("different request");
+        assertThat(List.of(balance(firstSender), balance(secondSender))).containsExactlyInAnyOrder(70L, 100L);
+        assertFootprint(client, 1);
+    }
+
+    @Test
+    void anotherClientCanUseTheSameKeyButCannotReadTheFirstClientsPayment() throws Exception {
+        UUID firstClient = UUID.randomUUID();
+        UUID secondClient = UUID.randomUUID();
+        UUID sender = openAccount(100L);
+        HttpResponse<String> first = send(paymentRequest(firstClient, "key", sender, "20"));
+        HttpResponse<String> second = send(paymentRequest(secondClient, "key", sender, "20"));
+        assertThat(first.statusCode()).as(first.body()).isEqualTo(201);
+        assertThat(second.statusCode()).as(second.body()).isEqualTo(201);
+        assertThat(body(first).get("id").asText()).isNotEqualTo(body(second).get("id").asText());
+
+        String path = first.headers().firstValue("Location").orElseThrow();
+        assertThat(send(getRequest(secondClient, path)).statusCode()).isEqualTo(404);
+        HttpResponse<String> result = send(getRequest(firstClient, path));
+        assertThat(result.statusCode()).as(result.body()).isEqualTo(200);
+        JsonNode details = body(result);
+        JsonNode payment = details.get("payment");
+        assertThat(payment.get("state").asText()).isEqualTo("PENDING");
+        assertThat(payment.get("id").asText()).isEqualTo(body(first).get("id").asText());
+        OffsetDateTime createdAt = OffsetDateTime.parse(payment.get("createdAt").asText());
+        assertThat(OffsetDateTime.parse(payment.get("deadlineAt").asText())).isEqualTo(createdAt.plusHours(24));
+        assertThat(details.get("history").size()).isEqualTo(1);
+        assertThat(details.get("history").get(0).get("type").asText()).isEqualTo("HOLD");
+    }
+
+    @Test
+    void rejectedRequestCreatesNoPaymentAndLeavesTheKeyAvailable() throws Exception {
+        UUID client = UUID.randomUUID();
+        UUID sender = openAccount(10L);
+        HttpResponse<String> rejected = send(paymentRequest(client, "insufficient", sender, "11"));
+
+        assertThat(rejected.statusCode()).as(rejected.body()).isEqualTo(422);
+        assertThat(balance(sender)).isEqualTo(10L);
+        assertFootprint(client, 0);
+
+        assertThat(send(paymentRequest(client, "insufficient", sender, "10")).statusCode()).isEqualTo(201);
+        assertThat(balance(sender)).isZero();
+        assertFootprint(client, 1);
+    }
+
+    @Test
+    void aValidWholeAmountAboveAnIntegerFitsInTheApiAndLedger() throws Exception {
+        UUID client = UUID.randomUUID();
+        UUID sender = openAccount(5_000_000_100L);
+        HttpResponse<String> response = send(paymentRequest(client, "bigint", sender, "2500000000"));
+
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(201);
+        assertThat(body(response).get("amountPaise").asLong()).isEqualTo(2_500_000_000L);
+        assertThat(balance(sender)).isEqualTo(2_500_000_100L);
+        assertFootprint(client, 1);
+    }
+
+    @Test
+    void missingIdempotencyKeyIsRejectedBeforeMoneyMoves() throws Exception {
+        UUID client = UUID.randomUUID();
+        UUID sender = openAccount(100L);
+        HttpRequest request = request(client, "/payments")
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(paymentJson(sender, "20")))
+                .build();
+
+        assertThat(send(request).statusCode()).isEqualTo(400);
+        assertThat(balance(sender)).isEqualTo(100L);
+        assertFootprint(client, 0);
+    }
+
+    @Test
+    void duplicateAmountFieldIsRejectedBeforeMoneyMoves() throws Exception {
+        UUID client = UUID.randomUUID();
+        UUID sender = openAccount(100L);
+        String payload = """
+                {"senderAccountId":"%s","recipientReference":"demo-receiver","amountPaise":20,"amountPaise":30}
+                """.formatted(sender);
+        HttpRequest request = request(client, "/payments")
+                .header("Idempotency-Key", "duplicate-amount")
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(payload))
+                .build();
+
+        assertThat(send(request).statusCode()).isEqualTo(400);
+        assertThat(balance(sender)).isEqualTo(100L);
+        assertFootprint(client, 0);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"1.5", "1.0", "\"20\"", "0", "-1", "9223372036854775808", "null"})
+    void invalidAmountIsRejectedBeforeMoneyMoves(String amount) throws Exception {
+        UUID client = UUID.randomUUID();
+        UUID sender = openAccount(100L);
+        HttpResponse<String> response = send(paymentRequest(client, "invalid-amount", sender, amount));
+
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(400);
+        assertThat(balance(sender)).isEqualTo(100L);
+        assertFootprint(client, 0);
+    }
+
+    private List<HttpResponse<String>> sendConcurrently(List<HttpRequest> requests) throws Exception {
+        CountDownLatch ready = new CountDownLatch(requests.size());
+        CountDownLatch start = new CountDownLatch(1);
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            List<Future<HttpResponse<String>>> futures = new ArrayList<>(requests.size());
+            for (HttpRequest request : requests) {
+                futures.add(executor.submit(() -> {
+                    ready.countDown();
+                    start.await();
+                    return send(request);
+                }));
+            }
+            try {
+                assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
+            } finally {
+                start.countDown();
+            }
+            List<HttpResponse<String>> responses = new ArrayList<>(requests.size());
+            for (Future<HttpResponse<String>> future : futures) {
+                responses.add(future.get(REQUEST_TIMEOUT.toSeconds(), TimeUnit.SECONDS));
+            }
+            return responses;
+        }
+    }
+
+    private HttpRequest paymentRequest(UUID client, String key, UUID sender, String amountLiteral) {
+        return request(client, "/payments")
+                .header("Idempotency-Key", key)
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(paymentJson(sender, amountLiteral)))
+                .build();
+    }
+
+    private static String paymentJson(UUID sender, String amountLiteral) {
+        return """
+                {"senderAccountId":"%s","recipientReference":"demo-receiver","amountPaise":%s}
+                """.formatted(sender, amountLiteral);
+    }
+
+    private HttpRequest getRequest(UUID client, String path) {
+        return request(client, path).GET().build();
+    }
+
+    private HttpRequest.Builder request(UUID client, String path) {
+        return HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
+                .timeout(REQUEST_TIMEOUT)
+                .header("X-Client-Id", client.toString());
+    }
+
+    private HttpResponse<String> send(HttpRequest request) throws Exception {
+        return HTTP.send(request, HttpResponse.BodyHandlers.ofString());
+    }
+
+    private JsonNode body(HttpResponse<String> response) {
+        return json.readTree(response.body());
+    }
+
+    private UUID openAccount(long balance) {
+        UUID id = UUID.randomUUID();
+        jdbc.sql("INSERT INTO accounts (id, kind, balance_paise) VALUES (:id, 'CUSTOMER', :balance)")
+                .param("id", id).param("balance", balance).update();
+        return id;
+    }
+
+    private long balance(UUID sender) {
+        return jdbc.sql("SELECT balance_paise FROM accounts WHERE id = :id")
+                .param("id", sender).query(Long.class).single();
+    }
+
+    private void assertFootprint(UUID client, long expectedPayments) {
+        assertThat(jdbc.sql("SELECT COUNT(*) FROM payments WHERE client_id = :client")
+                .param("client", client).query(Long.class).single()).isEqualTo(expectedPayments);
+        assertThat(jdbc.sql("""
+                SELECT COUNT(*) FROM ledger_entries e JOIN payments p ON p.id = e.payment_id
+                WHERE p.client_id = :client
+                """)
+                .param("client", client).query(Long.class).single()).isEqualTo(2 * expectedPayments);
+        assertThat(jdbc.sql("""
+                SELECT COUNT(*) FROM outbox o JOIN payments p ON p.id = o.payment_id
+                WHERE p.client_id = :client
+                """)
+                .param("client", client).query(Long.class).single()).isEqualTo(expectedPayments);
+    }
+}
