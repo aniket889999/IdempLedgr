@@ -17,17 +17,20 @@ public class OutboxWorker {
         this.bank = bank;
     }
 
-    public void dispatchNext() {
+    public boolean dispatchNext() {
         Optional<Claim> next = store.claimNext();
-        if (next.isPresent()) {
-            Claim claim = next.get();
-            try {
-                Attempt attempt = bank.sendCredit(claim.credit());
-                store.complete(claim, attempt);
-            } catch (InterruptedException interrupted) {
-                // An interrupted worker leaves the lease for a later worker to reclaim.
-                Thread.currentThread().interrupt();
-            }
+        if (next.isEmpty()) {
+            return false;
+        }
+        Claim claim = next.get();
+        try {
+            Attempt attempt = bank.sendCredit(claim.credit());
+            store.complete(claim, attempt);
+            return true;
+        } catch (InterruptedException interrupted) {
+            // An interrupted worker leaves the lease for a later worker to reclaim.
+            Thread.currentThread().interrupt();
+            return false;
         }
     }
 }

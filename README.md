@@ -216,6 +216,80 @@ The response lists a result for each row. Unknown references, mismatched
 amounts, pending payments, and conflicting answers are reported without
 applying that row. A payment missing from the file keeps its current state.
 
+## Step 7 · Demo screen, metrics, and load test
+
+Build and test both applications with Docker Desktop running.
+
+```sh
+./mvnw package
+```
+
+Use the disposable PostgreSQL database and datasource settings from Step 4.
+Start the bank simulator in its own terminal with
+`java -jar target/idemp-ledgr-0.1.0-SNAPSHOT-bank-simulator.jar --server.address=0.0.0.0`
+so Docker Desktop can reach it. From the project root, start Toxiproxy and the
+ledger.
+
+```sh
+docker run -d --rm --name idempledgr-proxy \
+  -p 127.0.0.1:8474:8474 -p 127.0.0.1:8666:8666 \
+  -v "$PWD/monitoring/toxiproxy.json:/etc/toxiproxy.json:ro" \
+  ghcr.io/shopify/toxiproxy:2.12.0 -host 0.0.0.0 -config /etc/toxiproxy.json
+
+java -jar target/idemp-ledgr-0.1.0-SNAPSHOT.jar \
+  --idempledgr.demo.enabled=true --idempledgr.bank.base-url=http://127.0.0.1:8666
+```
+
+Open the [payment demo](http://127.0.0.1:8080/). **Pay** accepts a payment.
+**Retry same key** sends the same request and displays the same payment ID.
+**Disconnect bank** cuts the simulator link. A new payment becomes `UNKNOWN`
+with its countdown visible. **Reconnect bank** lets the resolver check or
+resend it. **Run 1,000 payments** exercises the demo accounts through the API.
+
+`GET /invariants` compares current funds and ledger postings with recorded
+opening balances. The migration derives older opening balances from their
+current balances and existing entries. `GET /accounts/{id}/entries` returns the
+latest 100 statement lines and the account balance.
+
+### Prometheus and Grafana
+
+```sh
+docker network create idempledgr-monitoring
+
+docker run -d --rm --name idempledgr-prometheus --network idempledgr-monitoring \
+  --network-alias prometheus -p 127.0.0.1:9090:9090 \
+  -v "$PWD/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro" \
+  prom/prometheus:v3.5.2
+
+docker run -d --rm --name idempledgr-grafana --network idempledgr-monitoring \
+  -p 127.0.0.1:3000:3000 -e GF_AUTH_ANONYMOUS_ENABLED=true \
+  -e GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer \
+  -v "$PWD/monitoring/grafana/provisioning:/etc/grafana/provisioning:ro" \
+  -v "$PWD/monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro" \
+  grafana/grafana:12.4.0
+```
+
+Open the [IdempLedgr Grafana dashboard](http://127.0.0.1:3000/d/idempledgr).
+It shows unknown payments, the age of the oldest unknown payment, overdue
+payments, invariant violations, accepted payments per second, and p95 latency.
+
+### Load test
+
+With the bank link online and demo mode enabled, run k6 from the project root.
+
+```sh
+docker run --rm -v "$PWD/load:/scripts:ro" grafana/k6:1.3.0 \
+  run --quiet -e BASE_URL=http://host.docker.internal:8080 /scripts/payments.js
+```
+
+The benchmark sends 1,000 payments across ten synthetic accounts with 20 virtual
+users. The script checks that every payment is accepted and that the total funds
+and ledger invariants hold after the run. The p95 is the duration of the payment
+POST, which acknowledges the ledger commit.
+
+To stop the monitoring and network-fault containers, run
+`docker stop idempledgr-grafana idempledgr-prometheus idempledgr-proxy`.
+
 ## AI disclosure
 
 See [AI_DISCLOSURE.md](AI_DISCLOSURE.md) for the files authored with AI assistance.

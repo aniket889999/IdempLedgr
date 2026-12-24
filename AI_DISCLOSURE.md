@@ -97,3 +97,29 @@ Codex authored or updated these files.
 - `src/test/java/dev/idempledgr/outbox/OutboxDeliveryTest.java`
 - `README.md`
 - `AI_DISCLOSURE.md`
+
+## Step 7 · Demo, metrics, and load test
+
+Codex authored or updated these files.
+
+- `pom.xml`
+- `src/main/java/dev/idempledgr/demo/DemoController.java`
+- `src/main/java/dev/idempledgr/demo/DemoData.java`
+- `src/main/java/dev/idempledgr/ledger/LedgerDiagnostics.java`
+- `src/main/java/dev/idempledgr/ledger/LedgerMetrics.java`
+- `src/main/java/dev/idempledgr/ledger/LedgerReadController.java`
+- `src/main/java/dev/idempledgr/outbox/OutboxPoller.java`
+- `src/main/java/dev/idempledgr/outbox/OutboxWorker.java`
+- `src/main/java/dev/idempledgr/outbox/PaymentOutcomes.java`
+- `src/main/resources/application.properties`
+- `src/main/resources/db/migration/V4__record_ledger_observability_baselines.sql`
+- `src/main/resources/static/index.html`
+- `src/test/java/dev/idempledgr/demo/DemoObservabilityTest.java`
+- `monitoring/prometheus.yml`
+- `monitoring/toxiproxy.json`
+- `monitoring/grafana/provisioning/datasources/prometheus.yml`
+- `monitoring/grafana/provisioning/dashboards/idempledgr.yml`
+- `monitoring/grafana/dashboards/idempledgr.json`
+- `load/payments.js`
+- `README.md`
+- `AI_DISCLOSURE.md`

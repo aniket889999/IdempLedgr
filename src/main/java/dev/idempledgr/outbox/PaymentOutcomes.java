@@ -37,7 +37,8 @@ public class PaymentOutcomes {
         } else if (outcome == null || outcome == Outcome.NOT_FOUND) {
             jdbc.sql("""
                     UPDATE payments
-                    SET state = 'UNKNOWN', next_check_at = CURRENT_TIMESTAMP + INTERVAL '1 second'
+                    SET state = 'UNKNOWN', unknown_since = CURRENT_TIMESTAMP,
+                        next_check_at = CURRENT_TIMESTAMP + INTERVAL '1 second'
                     WHERE id = :id AND state = 'PENDING'
                     """)
                     .param("id", paymentId)
