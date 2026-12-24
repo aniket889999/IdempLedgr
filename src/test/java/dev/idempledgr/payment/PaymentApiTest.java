@@ -13,6 +13,7 @@ import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
 
@@ -37,6 +38,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Testcontainers
 class PaymentApiTest {
+    private static final int MAX_IN_FLIGHT_REQUESTS = 100;
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(45);
     private static final HttpClient HTTP = HttpClient.newBuilder()
             .version(HttpClient.Version.HTTP_1_1)
@@ -257,13 +259,20 @@ class PaymentApiTest {
     private List<HttpResponse<String>> sendConcurrently(List<HttpRequest> requests) throws Exception {
         CountDownLatch ready = new CountDownLatch(requests.size());
         CountDownLatch start = new CountDownLatch(1);
+        // Limit the socket burst while keeping payment requests in flight concurrently.
+        Semaphore inFlight = new Semaphore(MAX_IN_FLIGHT_REQUESTS);
         try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
             List<Future<HttpResponse<String>>> futures = new ArrayList<>(requests.size());
             for (HttpRequest request : requests) {
                 futures.add(executor.submit(() -> {
                     ready.countDown();
                     start.await();
-                    return send(request);
+                    inFlight.acquire();
+                    try {
+                        return send(request);
+                    } finally {
+                        inFlight.release();
+                    }
                 }));
             }
             try {

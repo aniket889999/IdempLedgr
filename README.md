@@ -75,9 +75,10 @@ Run the HTTP and ledger tests with Docker Desktop running.
 ```
 
 The tests start the web application and PostgreSQL 18. They send 100 concurrent
-copies of one payment, then test 1,000 concurrent requests across ten funded
-accounts. The first test expects one debit and one payment ID. The second checks
-that every sender's balance stays nonnegative and the total money is conserved.
+copies of one payment, then send 1,000 payment requests across ten funded
+accounts with up to 100 HTTP requests in flight. The first test expects one debit
+and one payment ID. The second checks that every sender's balance stays
+nonnegative and the total money is conserved.
 
 Both endpoints take an `X-Client-Id` header containing a UUID for the simulated
 caller. The demo uses this ID to scope payment reads and idempotency keys.
