@@ -1,0 +1,140 @@
+TLC2 Version 2026.12.24.010009 (rev: 8650790)
+Running breadth-first search Model-Checking with fp 115 and seed 126952468713062875 with 1 worker on 10 cores with 3641MB heap and 64MB offheap memory [pid: 9547] (Mac OS X 27.2.1 aarch64, Oracle Corporation 25.0.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Starting... (2026-12-24 16:41:30)
+Error: Invariant NeverPaidAndRefunded is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ receiverBalance = 0
+/\ payments = [ p1 |->
+      [ amount |-> 1,
+        status |-> "NEW",
+        debits |-> 0,
+        clientRetried |-> FALSE,
+        sent |-> 0,
+        inFlight |-> 0,
+        retryReady |-> FALSE,
+        bank |-> "NO_RECORD" ],
+  p2 |->
+      [ amount |-> 1,
+        status |-> "NEW",
+        debits |-> 0,
+        clientRetried |-> FALSE,
+        sent |-> 0,
+        inFlight |-> 0,
+        retryReady |-> FALSE,
+        bank |-> "NO_RECORD" ] ]
+/\ senderBalance = 3
+
+State 2: <Accept("p1") line 34, col 5 to line 40, col 32 of module PaymentLedger>
+/\ receiverBalance = 0
+/\ payments = [ p1 |->
+      [ amount |-> 1,
+        status |-> "PENDING",
+        debits |-> 1,
+        clientRetried |-> FALSE,
+        sent |-> 0,
+        inFlight |-> 0,
+        retryReady |-> FALSE,
+        bank |-> "NO_RECORD" ],
+  p2 |->
+      [ amount |-> 1,
+        status |-> "NEW",
+        debits |-> 0,
+        clientRetried |-> FALSE,
+        sent |-> 0,
+        inFlight |-> 0,
+        retryReady |-> FALSE,
+        bank |-> "NO_RECORD" ] ]
+/\ senderBalance = 2
+
+State 3: <SendCredit("p1") line 52, col 5 to line 61, col 51 of module PaymentLedger>
+/\ receiverBalance = 0
+/\ payments = [ p1 |->
+      [ amount |-> 1,
+        status |-> "PENDING",
+        debits |-> 1,
+        clientRetried |-> FALSE,
+        sent |-> 1,
+        inFlight |-> 1,
+        retryReady |-> FALSE,
+        bank |-> "NO_RECORD" ],
+  p2 |->
+      [ amount |-> 1,
+        status |-> "NEW",
+        debits |-> 0,
+        clientRetried |-> FALSE,
+        sent |-> 0,
+        inFlight |-> 0,
+        retryReady |-> FALSE,
+        bank |-> "NO_RECORD" ] ]
+/\ senderBalance = 2
+
+State 4: <TimeOut("p1") line 82, col 5 to line 85, col 51 of module PaymentLedger>
+/\ receiverBalance = 0
+/\ payments = [ p1 |->
+      [ amount |-> 1,
+        status |-> "UNKNOWN",
+        debits |-> 1,
+        clientRetried |-> FALSE,
+        sent |-> 1,
+        inFlight |-> 1,
+        retryReady |-> FALSE,
+        bank |-> "NO_RECORD" ],
+  p2 |->
+      [ amount |-> 1,
+        status |-> "NEW",
+        debits |-> 0,
+        clientRetried |-> FALSE,
+        sent |-> 0,
+        inFlight |-> 0,
+        retryReady |-> FALSE,
+        bank |-> "NO_RECORD" ] ]
+/\ senderBalance = 2
+
+State 5: <ObserveNotFound("p1") line 90, col 5 to line 99, col 32 of module PaymentLedger>
+/\ receiverBalance = 0
+/\ payments = [ p1 |->
+      [ amount |-> 1,
+        status |-> "REFUNDED",
+        debits |-> 1,
+        clientRetried |-> FALSE,
+        sent |-> 1,
+        inFlight |-> 1,
+        retryReady |-> FALSE,
+        bank |-> "NO_RECORD" ],
+  p2 |->
+      [ amount |-> 1,
+        status |-> "NEW",
+        debits |-> 0,
+        clientRetried |-> FALSE,
+        sent |-> 0,
+        inFlight |-> 0,
+        retryReady |-> FALSE,
+        bank |-> "NO_RECORD" ] ]
+/\ senderBalance = 3
+
+State 6: <BankReceivesCredit("p1","CREDITED") line 71, col 5 to line 79, col 30 of module PaymentLedger>
+/\ receiverBalance = 1
+/\ payments = [ p1 |->
+      [ amount |-> 1,
+        status |-> "REFUNDED",
+        debits |-> 1,
+        clientRetried |-> FALSE,
+        sent |-> 1,
+        inFlight |-> 0,
+        retryReady |-> FALSE,
+        bank |-> "CREDITED" ],
+  p2 |->
+      [ amount |-> 1,
+        status |-> "NEW",
+        debits |-> 0,
+        clientRetried |-> FALSE,
+        sent |-> 0,
+        inFlight |-> 0,
+        retryReady |-> FALSE,
+        bank |-> "NO_RECORD" ] ]
+/\ senderBalance = 3
+
+389 states generated, 235 distinct states found, 135 states left on queue.
+The depth of the complete state graph search is 6.
+Finished in 00s at (2026-12-24 16:41:31)
