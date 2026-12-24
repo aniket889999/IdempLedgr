@@ -1,12 +1,18 @@
 package dev.idempledgrbank;
 
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 
+import dev.idempledgr.bank.BankProtocol;
 import dev.idempledgr.bank.BankProtocol.Credit;
 import dev.idempledgr.bank.BankProtocol.Outcome;
 import dev.idempledgr.bank.BankProtocol.Reply;
+import dev.idempledgr.bank.BankProtocol.SettlementLine;
+import org.springframework.format.annotation.DateTimeFormat;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -14,6 +20,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -56,6 +63,21 @@ class BankSimulatorController {
     @GetMapping("/credits/{reference}")
     Reply status(@PathVariable UUID reference) {
         return store.status(reference);
+    }
+
+    @GetMapping(value = "/settlement-file", produces = "text/csv;charset=UTF-8")
+    ResponseEntity<String> settlementFile(
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date) {
+        LocalDate day = date == null ? LocalDate.now(ZoneOffset.UTC) : date;
+        StringBuilder csv = new StringBuilder(BankProtocol.SETTLEMENT_CSV_HEADER).append('\n');
+        for (SettlementLine line : store.settlementLines(day)) {
+            csv.append(line.bankReference()).append(',')
+                    .append(line.finalAnswer()).append(',')
+                    .append(line.amountPaise()).append('\n');
+        }
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"settlement-" + day + ".csv\"")
+                .body(csv.toString());
     }
 
     @PutMapping("/faults/{reference}")

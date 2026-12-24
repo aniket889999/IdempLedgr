@@ -181,6 +181,41 @@ an explicit final decline, a bank outage, and a ledger restart. They also
 check that an older resolver claim cannot apply an answer after a newer
 resolver takes over.
 
+## Step 6 · Settlement file import
+
+Run the integration tests with Docker Desktop running.
+
+```sh
+./mvnw test
+```
+
+The simulator exports its recorded final answers for a UTC day. The default is
+today. Add `?date=YYYY-MM-DD` to select another day. Use the simulator's export
+as the authoritative file for this demo.
+
+```sh
+curl -fsS http://127.0.0.1:8081/settlement-file -o settlement.csv
+curl --fail-with-body -H 'Content-Type: text/csv' --data-binary @settlement.csv \
+  http://127.0.0.1:8080/settlement-files
+```
+
+An unquoted UTF-8 CSV of up to 1 MiB uses these columns.
+
+```csv
+bank_reference,final_answer,amount_paise
+11111111-1111-1111-1111-111111111111,CREDITED,3500
+```
+
+The importer validates the entire CSV before moving money. Each matched row
+then records its settlement evidence and posting in one transaction.
+`CREDITED` settles an `UNKNOWN` payment. A final `DECLINED` refunds it.
+Replays are counted as duplicates, and a matching already-final payment can
+be reconciled without adding ledger entries.
+
+The response lists a result for each row. Unknown references, mismatched
+amounts, pending payments, and conflicting answers are reported without
+applying that row. A payment missing from the file keeps its current state.
+
 ## AI disclosure
 
 See [AI_DISCLOSURE.md](AI_DISCLOSURE.md) for the files authored with AI assistance.

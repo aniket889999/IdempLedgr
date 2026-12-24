@@ -1,10 +1,14 @@
 package dev.idempledgrbank;
 
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.util.List;
 import java.util.UUID;
 
 import dev.idempledgr.bank.BankProtocol.Credit;
 import dev.idempledgr.bank.BankProtocol.Outcome;
 import dev.idempledgr.bank.BankProtocol.Reply;
+import dev.idempledgr.bank.BankProtocol.SettlementLine;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -58,6 +62,20 @@ public class BankCreditStore {
                 .map(Outcome::valueOf)
                 .orElse(Outcome.NOT_FOUND);
         return new Reply(reference, outcome);
+    }
+
+    public List<SettlementLine> settlementLines(LocalDate date) {
+        return jdbc.sql("""
+                SELECT bank_reference, outcome, amount_paise
+                FROM bank_simulator.credit_results
+                WHERE recorded_at >= :start AND recorded_at < :end
+                ORDER BY bank_reference
+                """)
+                .param("start", date.atStartOfDay().atOffset(ZoneOffset.UTC))
+                .param("end", date.plusDays(1).atStartOfDay().atOffset(ZoneOffset.UTC))
+                .query((row, index) -> new SettlementLine(row.getObject("bank_reference", UUID.class),
+                        Outcome.valueOf(row.getString("outcome")), row.getLong("amount_paise")))
+                .list();
     }
 
     private record SavedCredit(String recipientReference, long amountPaise, Outcome outcome) {}

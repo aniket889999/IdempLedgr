@@ -84,3 +84,16 @@ Codex authored or updated these files.
 - `src/test/java/dev/idempledgr/payment/PaymentApiTest.java`
 - `README.md`
 - `AI_DISCLOSURE.md`
+
+## Step 6 · Settlement file import
+
+Codex authored or updated these files.
+
+- `src/main/java/dev/idempledgr/bank/BankProtocol.java`
+- `src/main/java/dev/idempledgr/settlement/SettlementFileController.java`
+- `src/main/java/dev/idempledgr/settlement/SettlementImporter.java`
+- `src/main/java/dev/idempledgrbank/BankCreditStore.java`
+- `src/main/java/dev/idempledgrbank/BankSimulatorController.java`
+- `src/test/java/dev/idempledgr/outbox/OutboxDeliveryTest.java`
+- `README.md`
+- `AI_DISCLOSURE.md`

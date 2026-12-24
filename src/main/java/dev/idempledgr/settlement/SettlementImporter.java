@@ -1,0 +1,84 @@
+package dev.idempledgr.settlement;
+
+import java.util.Optional;
+import java.util.UUID;
+
+import dev.idempledgr.bank.BankProtocol.Outcome;
+import dev.idempledgr.bank.BankProtocol.SettlementLine;
+import dev.idempledgr.outbox.PaymentOutcomes;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class SettlementImporter {
+    private final JdbcClient jdbc;
+    private final PaymentOutcomes outcomes;
+
+    public SettlementImporter(JdbcClient jdbc, PaymentOutcomes outcomes) {
+        this.jdbc = jdbc;
+        this.outcomes = outcomes;
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW, isolation = Isolation.READ_COMMITTED)
+    public Result importLine(SettlementLine line) {
+        UUID reference = line.bankReference();
+        // Competing imports and bank replies must agree on this payment's final state.
+        Optional<Payment> match = jdbc.sql("""
+                SELECT amount_paise, state, final_bank_answer FROM payments WHERE id = :reference
+                FOR NO KEY UPDATE
+                """)
+                .param("reference", reference)
+                .query((row, index) -> new Payment(row.getLong("amount_paise"), row.getString("state"),
+                        row.getString("final_bank_answer")))
+                .optional();
+        if (match.isEmpty()) {
+            return Result.UNKNOWN_REFERENCE;
+        }
+        Payment payment = match.get();
+        if (line.amountPaise() != payment.amountPaise()) {
+            return Result.AMOUNT_MISMATCH;
+        }
+        if ("PENDING".equals(payment.state())) {
+            return Result.PAYMENT_PENDING;
+        }
+        if (payment.finalAnswer() != null && !line.finalAnswer().name().equals(payment.finalAnswer())) {
+            return Result.FINAL_ANSWER_CONFLICT;
+        }
+
+        int inserted = jdbc.sql("""
+                INSERT INTO settlement_lines (bank_reference, final_answer, amount_paise)
+                VALUES (:reference, :answer, :amount)
+                ON CONFLICT (bank_reference) DO NOTHING
+                """)
+                .param("reference", reference)
+                .param("answer", line.finalAnswer().name())
+                .param("amount", line.amountPaise())
+                .update();
+        if (inserted == 0 && !existingLine(reference).equals(line)) {
+            return Result.STORED_LINE_CONFLICT;
+        }
+        if ("UNKNOWN".equals(payment.state())) {
+            outcomes.apply(reference, line.finalAnswer());
+            return Result.RESOLVED;
+        }
+        return inserted == 0 ? Result.DUPLICATE : Result.ALREADY_FINAL;
+    }
+
+    private SettlementLine existingLine(UUID reference) {
+        return jdbc.sql("SELECT final_answer, amount_paise FROM settlement_lines WHERE bank_reference = :reference")
+                .param("reference", reference)
+                .query((row, index) -> new SettlementLine(reference,
+                        Outcome.valueOf(row.getString("final_answer")), row.getLong("amount_paise")))
+                .single();
+    }
+
+    enum Result {
+        RESOLVED, ALREADY_FINAL, DUPLICATE, UNKNOWN_REFERENCE, AMOUNT_MISMATCH, PAYMENT_PENDING,
+        FINAL_ANSWER_CONFLICT, STORED_LINE_CONFLICT
+    }
+
+    private record Payment(long amountPaise, String state, String finalAnswer) {}
+}

@@ -1,0 +1,120 @@
+package dev.idempledgr.settlement;
+
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+import dev.idempledgr.bank.BankProtocol;
+import dev.idempledgr.bank.BankProtocol.Outcome;
+import dev.idempledgr.bank.BankProtocol.SettlementLine;
+import dev.idempledgr.settlement.SettlementImporter.Result;
+import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
+
+@RestController
+class SettlementFileController {
+    private static final int MAX_FILE_BYTES = 1_048_576;
+
+    private final SettlementImporter importer;
+
+    SettlementFileController(SettlementImporter importer) {
+        this.importer = importer;
+    }
+
+    @PostMapping(value = "/settlement-files", consumes = "text/csv")
+    ImportReport importFile(HttpServletRequest request) throws IOException {
+        byte[] bytes = request.getInputStream().readNBytes(MAX_FILE_BYTES + 1);
+        if (bytes.length > MAX_FILE_BYTES) {
+            throw new ResponseStatusException(HttpStatus.CONTENT_TOO_LARGE, "Settlement CSV must be at most 1 MiB");
+        }
+        List<NumberedLine> parsed = parse(bytes);
+
+        List<RowResult> results = new ArrayList<>(parsed.size());
+        int resolved = 0;
+        int alreadyFinal = 0;
+        int duplicates = 0;
+        int rejected = 0;
+        for (NumberedLine row : parsed) {
+            Result result = importer.importLine(row.line());
+            results.add(new RowResult(row.number(), row.line().bankReference(), result));
+            switch (result) {
+                case RESOLVED -> resolved++;
+                case ALREADY_FINAL -> alreadyFinal++;
+                case DUPLICATE -> duplicates++;
+                default -> rejected++;
+            }
+        }
+        return new ImportReport(parsed.size(), resolved, alreadyFinal, duplicates, rejected, results);
+    }
+
+    private List<NumberedLine> parse(byte[] bytes) {
+        String csv;
+        try {
+            csv = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+        } catch (CharacterCodingException invalidEncoding) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Settlement CSV must be UTF-8");
+        }
+        List<String> lines = csv.lines().toList();
+        if (lines.isEmpty() || !lines.getFirst().replaceFirst("^\uFEFF", "").equals(BankProtocol.SETTLEMENT_CSV_HEADER)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Expected header " + BankProtocol.SETTLEMENT_CSV_HEADER);
+        }
+
+        List<NumberedLine> parsed = new ArrayList<>();
+        Map<UUID, SettlementLine> seen = new HashMap<>();
+        for (int index = 1; index < lines.size(); index++) {
+            if (lines.get(index).isBlank()) {
+                continue;
+            }
+            int number = index + 1;
+            SettlementLine line = parseLine(lines.get(index), number);
+            SettlementLine previous = seen.putIfAbsent(line.bankReference(), line);
+            if (previous != null && !previous.equals(line)) {
+                throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_CONTENT,
+                        "Conflicting entries for the same bank reference at CSV line " + number);
+            }
+            parsed.add(new NumberedLine(number, line));
+        }
+        return parsed;
+    }
+
+    private SettlementLine parseLine(String csvLine, int number) {
+        String[] fields = csvLine.split(",", -1);
+        if (fields.length != 3) {
+            throw invalidLine(number);
+        }
+        try {
+            String referenceText = fields[0].strip();
+            UUID reference = UUID.fromString(referenceText);
+            Outcome answer = Outcome.valueOf(fields[1].strip());
+            String amountText = fields[2].strip();
+            long amount = Long.parseLong(amountText);
+            if (!reference.toString().equalsIgnoreCase(referenceText) || answer == Outcome.NOT_FOUND
+                    || amount <= 0 || !amountText.chars().allMatch(digit -> digit >= '0' && digit <= '9')) {
+                throw invalidLine(number);
+            }
+            return new SettlementLine(reference, answer, amount);
+        } catch (IllegalArgumentException invalidValue) {
+            throw invalidLine(number);
+        }
+    }
+
+    private ResponseStatusException invalidLine(int number) {
+        return new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                "CSV line " + number + " needs a bank UUID, CREDITED or DECLINED, and positive whole paise");
+    }
+
+    record ImportReport(int rows, int resolved, int alreadyFinal, int duplicates, int rejected, List<RowResult> results) {}
+
+    record RowResult(int line, UUID bankReference, Result result) {}
+
+    private record NumberedLine(int number, SettlementLine line) {}
+}

@@ -5,13 +5,16 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 
 import dev.idempledgr.IdempLedgrApplication;
 import dev.idempledgr.bank.BankClient;
+import dev.idempledgr.bank.BankProtocol;
 import dev.idempledgr.bank.BankProtocol.Credit;
 import dev.idempledgr.bank.BankProtocol.Outcome;
 import dev.idempledgr.outbox.OutboxStore.Claim;
@@ -29,6 +32,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -299,6 +303,153 @@ class OutboxDeliveryTest {
         assertUnknownWithMoneyHeld(payment);
         assertThat(store.complete(replacement, List.of(status))).isTrue();
         assertPaid(payment);
+    }
+
+    @Test
+    void settlementFileConfirmsAnUnknownCreditAndReplayMovesNoMoney() throws Exception {
+        SubmittedPayment payment = unresolvedPayment("DROP_REPLY_AFTER_CREDIT", FAULT_DELAY);
+        assertBankCreditedOnce(payment);
+        String file = bankSettlementFor(payment);
+
+        JsonNode first = importSettlement(file);
+        JsonNode replay = importSettlement(file);
+
+        assertThat(first.path("resolved").intValue()).isEqualTo(1);
+        assertThat(replay.path("duplicates").intValue()).isEqualTo(1);
+        assertThat(replay.path("resolved").intValue()).isZero();
+        assertPaid(payment);
+        assertThat(settlementLines(payment.id())).isEqualTo(1);
+        assertThat(resolutionAttempts(payment)).isZero();
+    }
+
+    @Test
+    void settlementFileRefundsOnlyTheRecordedFinalDeclineAndOnlyOnce() throws Exception {
+        SubmittedPayment payment = unresolvedPayment("SILENT_BEFORE_CREDIT", FAULT_DELAY);
+        fault(payment, "DECLINE", Duration.ZERO);
+        assertThat(bankCredit(new Credit(payment.id(), payment.recipient(), AMOUNT)).statusCode()).isEqualTo(200);
+        assertThat(bankOutcome(payment)).isEqualTo("DECLINED");
+        String file = bankSettlementFor(payment);
+
+        assertThat(importSettlement(file).path("resolved").intValue()).isEqualTo(1);
+        assertThat(importSettlement(file).path("duplicates").intValue()).isEqualTo(1);
+
+        assertThat(state(payment)).isEqualTo("REFUNDED");
+        assertThat(balance(payment)).isEqualTo(OPENING_BALANCE);
+        assertThat(ledgerLines(payment, "REFUND")).isEqualTo(2);
+        assertThat(ledgerLines(payment, "SETTLE")).isZero();
+        assertThat(settlementLines(payment.id())).isEqualTo(1);
+        assertThat(creditedPaise(payment)).isZero();
+    }
+
+    @Test
+    void absentMalformedOrContradictoryFileAnswersLeaveFundsHeld() throws Exception {
+        SubmittedPayment payment = unresolvedPayment("DROP_REPLY_AFTER_CREDIT", FAULT_DELAY);
+        assertBankCreditedOnce(payment);
+        String file = bankSettlementFor(payment);
+
+        assertThat(importSettlement(BankProtocol.SETTLEMENT_CSV_HEADER + "\n").path("rows").intValue()).isZero();
+        HttpResponse<String> nonfinal = send(importRequest(file + UUID.randomUUID() + ",NOT_FOUND,3500\n"));
+        assertThat(nonfinal.statusCode()).as(nonfinal.body()).isEqualTo(400);
+        HttpResponse<String> contradictory = send(importRequest(file + payment.id() + ",DECLINED,3500\n"));
+        assertThat(contradictory.statusCode()).as(contradictory.body()).isEqualTo(422);
+
+        assertUnknownWithMoneyHeld(payment);
+        assertThat(settlementLines(payment.id())).isZero();
+    }
+
+    @Test
+    void mismatchedAmountsAndUnknownReferencesDoNotBlockValidSettlementRows() throws Exception {
+        SubmittedPayment mismatched = unresolvedPayment("DROP_REPLY_AFTER_CREDIT", FAULT_DELAY);
+        SubmittedPayment valid = unresolvedPayment("DROP_REPLY_AFTER_CREDIT", FAULT_DELAY);
+        assertBankCreditedOnce(mismatched);
+        assertBankCreditedOnce(valid);
+        UUID unmatchedReference = UUID.randomUUID();
+        String file = bankSettlementFor(valid) + mismatched.id() + ",CREDITED,3501\n"
+                + unmatchedReference + ",DECLINED,3500\n";
+
+        JsonNode report = importSettlement(file);
+
+        assertThat(report.path("resolved").intValue()).isEqualTo(1);
+        assertThat(report.path("rejected").intValue()).isEqualTo(2);
+        assertThat(report.path("results").get(1).path("result").stringValue()).isEqualTo("AMOUNT_MISMATCH");
+        assertThat(report.path("results").get(2).path("result").stringValue()).isEqualTo("UNKNOWN_REFERENCE");
+        assertThat(settlementLines(unmatchedReference)).isZero();
+        assertThat(settlementLines(mismatched.id())).isZero();
+        assertUnknownWithMoneyHeld(mismatched);
+        assertPaid(valid);
+
+        assertThat(importSettlement(bankSettlementFor(mismatched)).path("resolved").intValue()).isEqualTo(1);
+        assertPaid(mismatched);
+    }
+
+    @Test
+    void alreadyPaidPaymentCanBeReconciledButNotChangedByAConflictingFile() throws Exception {
+        SubmittedPayment payment = submitPayment();
+        worker().dispatchNext();
+        assertPaid(payment);
+
+        String contradictory = BankProtocol.SETTLEMENT_CSV_HEADER + "\n" + payment.id() + ",DECLINED,3500\n";
+        JsonNode report = importSettlement(contradictory);
+        assertThat(report.path("results").get(0).path("result").stringValue()).isEqualTo("FINAL_ANSWER_CONFLICT");
+        assertThat(settlementLines(payment.id())).isZero();
+        assertThat(importSettlement(bankSettlementFor(payment)).path("alreadyFinal").intValue()).isEqualTo(1);
+
+        assertPaid(payment);
+        assertThat(settlementLines(payment.id())).isEqualTo(1);
+    }
+
+    @Test
+    void concurrentImportsOfTheSameFileSettleOneTime() throws Exception {
+        SubmittedPayment payment = unresolvedPayment("DROP_REPLY_AFTER_CREDIT", FAULT_DELAY);
+        assertBankCreditedOnce(payment);
+        HttpRequest upload = importRequest(bankSettlementFor(payment)).build();
+
+        var first = HTTP.sendAsync(upload, HttpResponse.BodyHandlers.ofString());
+        var second = HTTP.sendAsync(upload, HttpResponse.BodyHandlers.ofString());
+        JsonNode firstReport = settlementReport(first.get(5, TimeUnit.SECONDS));
+        JsonNode secondReport = settlementReport(second.get(5, TimeUnit.SECONDS));
+
+        assertThat(List.of(firstReport.path("results").get(0).path("result").stringValue(),
+                secondReport.path("results").get(0).path("result").stringValue()))
+                .containsExactlyInAnyOrder("RESOLVED", "DUPLICATE");
+        assertPaid(payment);
+        assertThat(settlementLines(payment.id())).isEqualTo(1);
+    }
+
+    private String bankSettlementFor(SubmittedPayment payment) throws Exception {
+        String date = bank.getBean(JdbcClient.class).sql("""
+                SELECT CAST((recorded_at AT TIME ZONE 'UTC') AS date)
+                FROM bank_simulator.credit_results WHERE bank_reference = :id
+                """)
+                .param("id", payment.id()).query(LocalDate.class).single().toString();
+        HttpResponse<String> response = send(request(bank, "/settlement-file?date=" + date).GET());
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+        assertThat(response.headers().firstValue("Content-Disposition"))
+                .hasValue("attachment; filename=\"settlement-" + date + ".csv\"");
+        List<String> lines = response.body().lines().toList();
+        assertThat(lines.getFirst()).isEqualTo(BankProtocol.SETTLEMENT_CSV_HEADER);
+        String bankRecord = lines.stream().filter(line -> line.startsWith(payment.id() + ",")).findFirst().orElseThrow();
+        return BankProtocol.SETTLEMENT_CSV_HEADER + "\n" + bankRecord + "\n";
+    }
+
+    private HttpRequest.Builder importRequest(String csv) {
+        return request(ledger, "/settlement-files")
+                .setHeader("Content-Type", "text/csv")
+                .POST(HttpRequest.BodyPublishers.ofString(csv));
+    }
+
+    private JsonNode importSettlement(String csv) throws Exception {
+        return settlementReport(send(importRequest(csv)));
+    }
+
+    private JsonNode settlementReport(HttpResponse<String> response) {
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+        return json().readTree(response.body());
+    }
+
+    private long settlementLines(UUID reference) {
+        return jdbc().sql("SELECT COUNT(*) FROM settlement_lines WHERE bank_reference = :id")
+                .param("id", reference).query(Long.class).single();
     }
 
     private SubmittedPayment unresolvedPayment(String mode, Duration delay) throws Exception {
