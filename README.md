@@ -37,6 +37,35 @@ report a `NeverPaidAndRefunded` violation. The script saves both logs in
 TLC model-checks these two payments. The Java and database behavior will be
 tested in later build steps.
 
+## Step 2 · PostgreSQL ledger
+
+Start Docker Desktop and run this in the project root with Java 25.
+
+```sh
+./mvnw test
+```
+
+Testcontainers starts a temporary PostgreSQL 18 database. Flyway creates the
+tables, and JUnit checks the Java posting code against that database. A passing
+run ends with `BUILD SUCCESS` and zero failures and errors.
+
+### How a posting works
+
+| Posting | Debit | Credit |
+| --- | --- | --- |
+| Hold | Sender | In transit |
+| Settle after bank credit | In transit | Settlement |
+| Refund after final bank decline | In transit | Sender |
+
+The two lines use opposite signs and the same amount in whole paise. PostgreSQL
+updates the customer's balance from the customer line. The in-transit and
+settlement balances come from the ledger entries.
+
+At commit, PostgreSQL checks both lines, the payment state, and the presence of
+the outbox row. A failed check rolls back the whole transaction. The payment ID
+is the stable bank reference. The tests supply simulated bank outcomes. Sending
+requests to the simulator and reading replies are later build steps.
+
 ## AI disclosure
 
 See [AI_DISCLOSURE.md](AI_DISCLOSURE.md) for the files authored with AI assistance.
