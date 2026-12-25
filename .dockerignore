@@ -1,0 +1,7 @@
+/.git
+/.tlc
+/target
+/docs
+/.github
+*.log
+*.mp4

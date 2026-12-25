@@ -3,6 +3,53 @@
 IdempLedgr is a UPI-style payment ledger. A payment can be refunded only after a
 final bank decline. A timeout or `NOT_FOUND` keeps the money in transit.
 
+## Run the demo
+
+Start Docker Desktop. From the project root, run the following command. The
+first run builds the applications and downloads their dependencies.
+
+```sh
+docker compose up --build --wait
+```
+
+| Open | What you can see |
+| --- | --- |
+| [Payment demo](http://127.0.0.1:8080/) | Payments, bank link controls, and live ledger totals |
+| [Grafana](http://127.0.0.1:3000/d/idempledgr) | Unknown payments, invariant checks, throughput, and latency |
+| [Prometheus](http://127.0.0.1:9090/) | Metrics collected from the ledger |
+
+Try **Pay** and **Retry same key**. Check that the payment ID and sender balance
+stay the same after the retry. Select **Run 1,000 payments** and watch the total
+funds stay constant. Then select **Disconnect bank** and **Pay**. Wait for
+`UNKNOWN` and the 24-hour review countdown. Select **Reconnect bank** and watch
+the same payment become `PAID`.
+
+See the [architecture page](docs/architecture.md) and the
+[short demo video](docs/idempledgr-demo.mp4).
+
+Run the included k6 load test with the bank link online. Run it and the browser
+burst separately because each checks the ledger totals around its own batch.
+
+```sh
+docker compose run --rm --build k6
+```
+
+Stop the demo with `docker compose down`. The named PostgreSQL volume preserves
+payments between runs. If a local port is busy, set `IDEMPLEDGR_PORT`,
+`IDEMPLEDGR_BANK_PORT`, `IDEMPLEDGR_PROMETHEUS_PORT`, or `IDEMPLEDGR_GRAFANA_PORT`
+before starting Compose. The demo uses synthetic accounts and its published ports
+listen on localhost.
+
+### Run the checks
+
+With Java 25 installed and Docker Desktop running, run both commands from the
+project root. GitHub Actions runs these checks on pushes and pull requests.
+
+```sh
+./check-model.sh
+./mvnw test
+```
+
 ## Step 1 · TLA+ model
 
 From the project root, run the following command with Java 25 installed.
@@ -34,8 +81,8 @@ report a `NeverPaidAndRefunded` violation. The script saves both logs in
   the refund returns 1 paise to the sender before the original credit
   arrives and adds 1 paise to the receiver.
 
-TLC model-checks these two payments. The Java and database behavior will be
-tested in later build steps.
+TLC model-checks these two payments. JUnit and Testcontainers exercise the Java
+and PostgreSQL behavior in the steps below.
 
 ## Step 2 · PostgreSQL ledger
 
@@ -63,8 +110,8 @@ settlement balances come from the ledger entries.
 
 At commit, PostgreSQL checks both lines, the payment state, and the presence of
 the outbox row. A failed check rolls back the whole transaction. The payment ID
-is the stable bank reference. The tests supply simulated bank outcomes. Sending
-requests to the simulator and reading replies are later build steps.
+is the stable bank reference. The tests supply simulated bank outcomes. Step 4
+covers sending requests to the simulator and reading replies.
 
 ## Step 3 · Payment API
 
@@ -218,72 +265,14 @@ applying that row. A payment missing from the file keeps its current state.
 
 ## Step 7 · Demo screen, metrics, and load test
 
-Build and test both applications with Docker Desktop running.
-
-```sh
-./mvnw package
-```
-
-Use the disposable PostgreSQL database and datasource settings from Step 4.
-Start the bank simulator in its own terminal with
-`java -jar target/idemp-ledgr-0.1.0-SNAPSHOT-bank-simulator.jar --server.address=0.0.0.0`
-so Docker Desktop can reach it. From the project root, start Toxiproxy and the
-ledger.
-
-```sh
-docker create --rm --name idempledgr-proxy \
-  -p 127.0.0.1:8474:8474 -p 127.0.0.1:8666:8666 \
-  ghcr.io/shopify/toxiproxy:2.12.0 -host 0.0.0.0 -config /toxiproxy.json
-docker cp monitoring/toxiproxy.json idempledgr-proxy:/toxiproxy.json
-docker start idempledgr-proxy
-
-java -jar target/idemp-ledgr-0.1.0-SNAPSHOT.jar \
-  --idempledgr.demo.enabled=true --idempledgr.bank.base-url=http://127.0.0.1:8666
-```
-
-Open the [payment demo](http://127.0.0.1:8080/). **Pay** accepts a payment.
-**Retry same key** sends the same request and displays the same payment ID.
-**Disconnect bank** cuts the simulator link. A new payment becomes `UNKNOWN`
-with its countdown visible. **Reconnect bank** lets the resolver check or
-resend it. **Run 1,000 payments** exercises the demo accounts through the API.
-
 `GET /invariants` compares current funds and ledger postings with recorded
 opening balances. The migration derives older opening balances from their
 current balances and existing entries. `GET /accounts/{id}/entries` returns the
 latest 100 statement lines and the account balance.
 
-### Prometheus and Grafana
-
-```sh
-docker network create idempledgr-monitoring
-
-docker create --rm --name idempledgr-prometheus --network idempledgr-monitoring \
-  --network-alias prometheus -p 127.0.0.1:9090:9090 \
-  prom/prometheus:v3.5.2
-docker cp monitoring/prometheus.yml idempledgr-prometheus:/etc/prometheus/prometheus.yml
-docker start idempledgr-prometheus
-
-docker create --rm --name idempledgr-grafana --network idempledgr-monitoring \
-  -p 127.0.0.1:3000:3000 -e GF_AUTH_ANONYMOUS_ENABLED=true \
-  -e GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer \
-  grafana/grafana:12.4.0
-docker cp monitoring/grafana/provisioning/. idempledgr-grafana:/etc/grafana/provisioning/
-docker cp monitoring/grafana/dashboards idempledgr-grafana:/var/lib/grafana/dashboards
-docker start idempledgr-grafana
-```
-
-Open the [IdempLedgr Grafana dashboard](http://127.0.0.1:3000/d/idempledgr).
-It shows unknown payments, the age of the oldest unknown payment, overdue
-payments, invariant violations, accepted payments per second, and p95 latency.
-
-### Load test
-
-With the bank link online and demo mode enabled, run k6 from the project root.
-
-```sh
-docker run --rm -i grafana/k6:1.3.0 \
-  run --quiet -e BASE_URL=http://host.docker.internal:8080 - < load/payments.js
-```
+Grafana shows the number of unknown payments, the age of the oldest unknown
+payment, overdue payments, invariant violations, accepted payments per second,
+and p95 latency.
 
 The benchmark sends 1,000 payments across ten synthetic accounts with 20 virtual
 users. The script checks that every payment is accepted and that the total funds
@@ -291,9 +280,6 @@ and ledger invariants hold after the run. The p95 is the duration of the payment
 POST, which acknowledges the ledger commit.
 
 See the [recorded run](load/results.md) for the measured results and hardware.
-
-To stop the monitoring and network-fault containers, run
-`docker stop idempledgr-grafana idempledgr-prometheus idempledgr-proxy`.
 
 ## AI disclosure
 

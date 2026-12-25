@@ -124,3 +124,22 @@ Codex authored or updated these files.
 - `load/results.md`
 - `README.md`
 - `AI_DISCLOSURE.md`
+
+## Step 8 · Packaging and demo video
+
+Codex authored or updated these files.
+
+- `.dockerignore`
+- `.github/workflows/ci.yml`
+- `Dockerfile`
+- `compose.yaml`
+- `docker/healthcheck.sh`
+- `docker/prometheus.yml`
+- `docker/toxiproxy.json`
+- `docs/architecture.md`
+- `docs/idempledgr-demo.mp4`
+- `README.md`
+- `AI_DISCLOSURE.md`
+
+Codex edited and captioned the video using captures from the running Compose
+demo and the TLC counterexample.

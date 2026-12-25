@@ -1,0 +1,79 @@
+# IdempLedgr architecture
+
+IdempLedgr holds the sender’s funds before asking the simulated bank to credit
+the receiver. The same payment ID follows the request through the database,
+outbox, bank, resolver, and settlement import.
+
+```mermaid
+flowchart LR
+    user[Demo browser or API client] --> api[Payment API]
+    subgraph app[Spring Boot ledger]
+        api
+        outbox[Outbox worker]
+        resolver[UNKNOWN resolver]
+        importer[Settlement CSV importer]
+    end
+    api --> db[(PostgreSQL ledger schema)]
+    outbox <--> db
+    resolver <--> db
+    importer --> db
+    outbox --> proxy[Toxiproxy]
+    resolver --> proxy
+    proxy --> bank[Bank simulator]
+    bank <--> bankdb[(Bank simulator schema)]
+    bank -. UTC settlement CSV .-> importer
+    prom[Prometheus] -->|Scrapes metrics| app
+    grafana[Grafana] -->|Queries| prom
+```
+
+The two schemas share one PostgreSQL instance in Compose. Each Spring Boot
+application owns its schema and has its own Flyway migration history. Toxiproxy
+can interrupt the HTTP link between the ledger and bank. The demo publishes
+the web interfaces on localhost and keeps PostgreSQL on the Compose network.
+
+## How a payment moves
+
+1. The API scopes an idempotency key to a simulated client. A retry with the
+   same body gets the saved payment ID. Reusing the key with a different body
+   returns HTTP `422`.
+2. PostgreSQL locks the sender account before checking funds. The debit, the
+   two ledger entries, the payment row, and the outbox row commit in one
+   transaction. Amounts use whole paise stored as `BIGINT`.
+3. The outbox worker claims the row for a limited time and sends the credit
+   over HTTP. The simulator saves one final answer per payment ID. If a
+   worker crashes, an expired claim lets another worker resend the same ID.
+4. The resolver checks a due `UNKNOWN` payment. If the bank returns
+   `NOT_FOUND`, the resolver resends the original credit using the same ID.
+   Silence keeps the money held and schedules another check. An expired
+   claim cannot overwrite a newer worker’s result.
+5. An uploaded settlement CSV from the simulator gives the ledger another way
+   to apply a final answer. The importer records each matching row and its
+   posting in one transaction. It reports duplicates and conflicts.
+
+## What each state means
+
+| State | Where the money is |
+| --- | --- |
+| `PENDING` | Held in transit while the outbox worker sends the credit. |
+| `UNKNOWN` | Still held while the ledger waits for a final bank answer. After 24 hours it is flagged for review and polling continues. |
+| `PAID` | Moved to settlement after a final bank credit. |
+| `REFUNDED` | Returned to the sender after a final bank decline. |
+
+Posting rules and the live invariant check track money across customer balances,
+in-transit funds, and settled funds. The ledger counts a bank credit as settled
+when it applies the final answer.
+
+## How the rules are checked
+
+- TLC model-checks four safety invariants and eventual resolution for a bounded
+  two-payment model. Eventual resolution assumes the service can eventually
+  apply a final answer that the bank has recorded.
+- The deliberately broken model refunds on `NOT_FOUND`. Its
+  [counterexample](../model/evidence/refund-on-not-found.txt) shows a delayed
+  credit arriving after the sender was refunded.
+- JUnit tests exercise real PostgreSQL through Testcontainers. They cover
+  concurrent retries, lost replies, restarts, recovery, and settlement imports.
+- The [k6 run](../load/results.md) measures payment acceptance latency and
+  checks conservation after 1,000 payments on the recorded hardware.
+
+See the [README](../README.md#run-the-demo) to start the stack or watch the demo.

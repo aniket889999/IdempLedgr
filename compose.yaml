@@ -1,0 +1,120 @@
+name: idempledgr
+
+x-datasource: &datasource
+  SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/idempledgr
+  SPRING_DATASOURCE_USERNAME: postgres
+  SPRING_DATASOURCE_PASSWORD: ${IDEMPLEDGR_DB_PASSWORD:-idempledgr-local-demo}
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: idempledgr
+      POSTGRES_PASSWORD: ${IDEMPLEDGR_DB_PASSWORD:-idempledgr-local-demo}
+    volumes:
+      - ledger-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "idempledgr"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  bank:
+    build:
+      context: .
+      target: bank
+    environment:
+      <<: *datasource
+      SERVER_ADDRESS: "0.0.0.0"
+    ports:
+      - "127.0.0.1:${IDEMPLEDGR_BANK_PORT:-8081}:8081"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/app/healthcheck.sh", "8081"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  proxy:
+    build:
+      context: .
+      target: proxy
+    depends_on:
+      bank:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/toxiproxy-cli", "inspect", "bank"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  ledger:
+    build:
+      context: .
+      target: ledger
+    environment:
+      <<: *datasource
+      IDEMPLEDGR_DEMO_ENABLED: "true"
+      IDEMPLEDGR_DEMO_TOXIPROXY_URL: http://proxy:8474
+      IDEMPLEDGR_BANK_BASE_URL: http://proxy:8666
+    ports:
+      - "127.0.0.1:${IDEMPLEDGR_PORT:-8080}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      proxy:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/app/healthcheck.sh", "8080"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  prometheus:
+    build:
+      context: .
+      target: prometheus
+    ports:
+      - "127.0.0.1:${IDEMPLEDGR_PROMETHEUS_PORT:-9090}:9090"
+    depends_on:
+      ledger:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:9090/-/ready"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  grafana:
+    build:
+      context: .
+      target: grafana
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    ports:
+      - "127.0.0.1:${IDEMPLEDGR_GRAFANA_PORT:-3000}:3000"
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:3000/api/health"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  k6:
+    profiles: [load]
+    build:
+      context: .
+      target: k6
+    environment:
+      BASE_URL: http://ledger:8080
+    depends_on:
+      ledger:
+        condition: service_healthy
+
+volumes:
+  ledger-data:
