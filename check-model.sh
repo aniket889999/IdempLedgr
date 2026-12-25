@@ -6,23 +6,23 @@ run_dir="${TLC_WORK_DIR:-$PWD/.tlc}"
 mkdir -p -- "$run_dir"
 run_dir="$(cd -- "$run_dir" && pwd)"
 
-jar="$run_dir/tla2tools-v1.8.0.jar"
+jar="$run_dir/tla2tools-v1.7.4.jar"
 if [[ ! -f "$jar" ]]; then
     curl -fLsS --retry 2 --max-time 60 \
-        https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar \
+        https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar \
         -o "$jar.download"
     mv -- "$jar.download" "$jar"
 fi
 
 if ! printf '%s  %s\n' \
-    146093074e502bcb04763af8c32bb70d29f7ce7bc1a0f1107b139725385dcf89 "$jar" \
+    936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88 "$jar" \
     | shasum -a 256 -c - >/dev/null; then
     printf 'TLC download failed the checksum check. Remove %s and retry.\n' "$jar" >&2
     exit 1
 fi
 
 cd model
-tlc=(java -XX:+UseParallelGC -jar "$jar" -workers 1 -noGenerateSpecTE)
+tlc=(java -XX:+UseParallelGC -jar "$jar" -workers 1)
 safe_log="$run_dir/safe.log"
 broken_log="$run_dir/refund-on-not-found.log"
 

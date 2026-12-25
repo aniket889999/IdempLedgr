@@ -53,7 +53,7 @@ project root. GitHub Actions runs these checks on pushes and pull requests.
 ## Step 1 · TLA+ model
 
 From the project root, run the following command with Java 25 installed.
-The script uses the [TLC 1.8.0 release](https://github.com/tlaplus/tlaplus/releases/tag/v1.8.0).
+The script verifies and runs the [TLA+ 1.7.4 release](https://github.com/tlaplus/tlaplus/releases/tag/v1.7.4).
 
 ```sh
 ./check-model.sh

@@ -133,6 +133,7 @@ Codex authored or updated these files.
 - `.github/workflows/ci.yml`
 - `Dockerfile`
 - `compose.yaml`
+- `check-model.sh`
 - `docker/healthcheck.sh`
 - `docker/prometheus.yml`
 - `docker/toxiproxy.json`
