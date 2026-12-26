@@ -4,10 +4,17 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.security.Key;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.Signature;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -48,6 +55,7 @@ class OutboxDeliveryTest {
     private static final String OPERATOR_TOKEN = "test-token";
     private static final String REVIEWER_TOKEN = "reviewer-token";
     private static final String BOTH_TOKEN = "both-token";
+    private static final KeyPair BANK_KEYS = newKeys();
     private static final Duration FAULT_DELAY = Duration.ofSeconds(2);
     private static final Duration WAIT_FOR_RECOVERY = Duration.ofSeconds(10);
     private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
@@ -60,7 +68,8 @@ class OutboxDeliveryTest {
 
     @BeforeEach
     void startBothApplications() {
-        bank = start(BankSimulatorApplication.class);
+        bank = start(BankSimulatorApplication.class,
+                "--bank.simulator.settlement-private-key=" + encoded(BANK_KEYS.getPrivate()));
         ledger = startLedger(false);
         // Some earlier cases intentionally leave funds held. Pause only those fixtures.
         jdbc().sql("UPDATE payments SET next_check_at = NULL WHERE state = 'UNKNOWN'").update();
@@ -309,6 +318,75 @@ class OutboxDeliveryTest {
         assertUnknownWithMoneyHeld(payment);
         assertThat(store.complete(replacement, List.of(status))).isTrue();
         assertPaid(payment);
+    }
+
+    @Test
+    void aFileTheBankDidNotSignMovesNoMoney() throws Exception {
+        // The bank has no record of this payment, so a false CREDITED row would tell the sender a lie.
+        SubmittedPayment payment = unresolvedPayment("SILENT_BEFORE_CREDIT", FAULT_DELAY);
+        assertThat(bankOutcome(payment)).isEqualTo("NOT_FOUND");
+        long uploadsBefore = settlementUploads();
+        HttpResponse<String> genuine = bankExport();
+        String forged = genuine.body() + payment.id() + ",CREDITED,3500\n";
+
+        List<String> badSignatures = List.of(signatureOf(genuine), sign(newKeys(), forged), "not-a-signature", "AAAA");
+        for (String signature : badSignatures) {
+            HttpResponse<String> refused = send(unsignedImport(forged)
+                    .setHeader(BankProtocol.SETTLEMENT_SIGNATURE_HEADER, signature));
+            assertThat(refused.statusCode()).as(refused.body()).isEqualTo(422);
+            assertThat(refused.body()).contains("The bank did not sign this file");
+        }
+        assertThat(send(unsignedImport(forged)).statusCode()).isEqualTo(400);
+
+        assertUnknownWithMoneyHeld(payment);
+        assertThat(settlementLines(payment.id())).isZero();
+        assertThat(settlementUploads()).isEqualTo(uploadsBefore);
+    }
+
+    @Test
+    void theBanksOwnSignedExportSettlesAPaymentWhileItsRepliesAreUnavailable() throws Exception {
+        SubmittedPayment payment = unresolvedPayment("DROP_REPLY_AFTER_CREDIT", FAULT_DELAY);
+        HttpResponse<String> export = bankExport();
+        bank.close();
+        makeResolutionDue(payment);
+        resolver().resolveNext();
+        assertUnknownWithMoneyHeld(payment);
+
+        String edited = export.body().replace(payment.id() + ",CREDITED", payment.id() + ",DECLINED");
+        assertThat(edited).isNotEqualTo(export.body());
+        assertThat(send(unsignedImport(edited)
+                .setHeader(BankProtocol.SETTLEMENT_SIGNATURE_HEADER, signatureOf(export))).statusCode()).isEqualTo(422);
+        assertUnknownWithMoneyHeld(payment);
+
+        for (String expected : List.of("RESOLVED", "DUPLICATE")) {
+            JsonNode report = settlementReport(send(unsignedImport(export.body())
+                    .setHeader(BankProtocol.SETTLEMENT_SIGNATURE_HEADER, signatureOf(export))));
+            List<String> results = new ArrayList<>();
+            report.path("results").forEach(row -> {
+                if (row.path("bankReference").stringValue().equals(payment.id().toString())) {
+                    results.add(row.path("result").stringValue());
+                }
+            });
+            assertThat(results).containsExactly(expected);
+            assertThat(state(payment)).isEqualTo("PAID");
+            assertThat(balance(payment)).isEqualTo(OPENING_BALANCE - AMOUNT);
+            assertThat(ledgerLines(payment, "SETTLE")).isEqualTo(2);
+            assertThat(ledgerLines(payment, "REFUND")).isZero();
+        }
+    }
+
+    @Test
+    void aLedgerWithoutTheBanksKeyRefusesEverySettlementFile() throws Exception {
+        SubmittedPayment payment = unresolvedPayment("DROP_REPLY_AFTER_CREDIT", FAULT_DELAY);
+        String file = bankSettlementFor(payment);
+        ledger.close();
+        ledger = start(IdempLedgrApplication.class, "--idempledgr.outbox.enabled=false",
+                "--idempledgr.resolver.enabled=false", "--idempledgr.operators.test-operator=" + OPERATOR_TOKEN,
+                "--idempledgr.roles.test-operator=UPLOAD", "--idempledgr.bank.base-url=" + url(bank, ""));
+
+        assertThat(send(importRequest(file)).statusCode()).isEqualTo(503);
+
+        assertUnknownWithMoneyHeld(payment);
     }
 
     @Test
@@ -691,11 +769,49 @@ class OutboxDeliveryTest {
         return BankProtocol.SETTLEMENT_CSV_HEADER + "\n" + bankRecord + "\n";
     }
 
+    /** Signs with the bank's key, so these files are genuine even when their contents are mistaken. */
     private HttpRequest.Builder importRequest(String csv) {
+        return unsignedImport(csv).setHeader(BankProtocol.SETTLEMENT_SIGNATURE_HEADER, sign(BANK_KEYS, csv));
+    }
+
+    private HttpRequest.Builder unsignedImport(String csv) {
         return request(ledger, "/settlement-files")
                 .setHeader("Content-Type", "text/csv")
                 .setHeader("X-Operator-Token", OPERATOR_TOKEN)
                 .POST(HttpRequest.BodyPublishers.ofString(csv));
+    }
+
+    private HttpResponse<String> bankExport() throws Exception {
+        HttpResponse<String> export = send(request(bank, "/settlement-file").GET());
+        assertThat(export.statusCode()).as(export.body()).isEqualTo(200);
+        return export;
+    }
+
+    private static String signatureOf(HttpResponse<String> export) {
+        return export.headers().firstValue(BankProtocol.SETTLEMENT_SIGNATURE_HEADER).orElseThrow();
+    }
+
+    private static KeyPair newKeys() {
+        try {
+            return KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
+        } catch (GeneralSecurityException error) {
+            throw new IllegalStateException(error);
+        }
+    }
+
+    private static String encoded(Key key) {
+        return Base64.getEncoder().encodeToString(key.getEncoded());
+    }
+
+    private static String sign(KeyPair keys, String file) {
+        try {
+            Signature signature = Signature.getInstance("Ed25519");
+            signature.initSign(keys.getPrivate());
+            signature.update(file.getBytes(StandardCharsets.UTF_8));
+            return Base64.getEncoder().encodeToString(signature.sign());
+        } catch (GeneralSecurityException error) {
+            throw new IllegalStateException(error);
+        }
     }
 
     private JsonNode importSettlement(String csv) throws Exception {
@@ -705,6 +821,10 @@ class OutboxDeliveryTest {
     private JsonNode settlementReport(HttpResponse<String> response) {
         assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
         return json().readTree(response.body());
+    }
+
+    private long settlementUploads() {
+        return jdbc().sql("SELECT COUNT(*) FROM settlement_uploads").query(Long.class).single();
     }
 
     private long settlementLines(UUID reference) {
@@ -753,6 +873,7 @@ class OutboxDeliveryTest {
                 "--idempledgr.roles.test-operator=REVIEW,UPLOAD",
                 "--idempledgr.roles.test-reviewer=REVIEW,APPROVE",
                 "--idempledgr.roles.test-both=UPLOAD,APPROVE",
+                "--idempledgr.bank.settlement-public-key=" + encoded(BANK_KEYS.getPublic()),
                 "--idempledgr.bank.base-url=" + url(bank, ""));
     }
 

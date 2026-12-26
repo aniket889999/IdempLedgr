@@ -5,6 +5,7 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.UUID;
 
+import dev.idempledgr.bank.BankProtocol;
 import dev.idempledgr.bank.BankProtocol.Credit;
 import dev.idempledgr.bank.BankProtocol.Outcome;
 import dev.idempledgr.bank.BankProtocol.Reply;
@@ -64,13 +65,16 @@ public class BankCreditStore {
         return new Reply(reference, outcome);
     }
 
+    /** IdempLedgr's own payments for one UTC day. The simple demo ledger's credits are not in its file. */
     public List<SettlementLine> settlementLines(LocalDate date) {
         return jdbc.sql("""
                 SELECT bank_reference, outcome, amount_paise
                 FROM bank_simulator.credit_results
                 WHERE recorded_at >= :start AND recorded_at < :end
+                  AND recipient_reference <> :simpleLedger
                 ORDER BY bank_reference
                 """)
+                .param("simpleLedger", BankProtocol.SIMPLE_LEDGER_RECIPIENT)
                 .param("start", date.atStartOfDay().atOffset(ZoneOffset.UTC))
                 .param("end", date.plusDays(1).atStartOfDay().atOffset(ZoneOffset.UTC))
                 .query((row, index) -> new SettlementLine(row.getObject("bank_reference", UUID.class),

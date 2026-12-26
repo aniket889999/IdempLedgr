@@ -23,6 +23,8 @@ import tools.jackson.databind.JsonNode;
 class BankProxy {
     private static final String LOST_REPLIES = "comparison-lost-replies";
 
+    enum Link { ONLINE, REPLIES_LOST, OFFLINE }
+
     private final RestClient proxy;
 
     BankProxy(@Value("${idempledgr.demo.toxiproxy-url:http://127.0.0.1:8474}") String proxyUrl) {
@@ -31,13 +33,29 @@ class BankProxy {
         this.proxy = RestClient.builder().baseUrl(proxyUrl).requestFactory(factory).build();
     }
 
-    boolean enabled() {
-        return linkState(() -> proxy.get().uri("/proxies/bank").retrieve().body(JsonNode.class));
+    Link link() {
+        JsonNode state = call(() -> proxy.get().uri("/proxies/bank").retrieve().body(JsonNode.class));
+        if (state == null || !state.path("enabled").isBoolean()) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "The bank proxy returned no link state");
+        }
+        if (!state.path("enabled").booleanValue()) {
+            return Link.OFFLINE;
+        }
+        return state.path("toxics").isEmpty() ? Link.ONLINE : Link.REPLIES_LOST;
     }
 
-    boolean setEnabled(boolean enabled) {
-        return linkState(() -> proxy.post().uri("/proxies/bank").contentType(MediaType.APPLICATION_JSON)
-                .body(Map.of("enabled", enabled)).retrieve().body(JsonNode.class));
+    void change(Link link) {
+        if (link == Link.REPLIES_LOST) {
+            loseReplies();
+        } else {
+            restoreReplies();
+        }
+        setEnabled(link != Link.OFFLINE);
+    }
+
+    private void setEnabled(boolean enabled) {
+        call(() -> proxy.post().uri("/proxies/bank").contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("enabled", enabled)).retrieve().toBodilessEntity());
     }
 
     /** Requests still reach the bank, but none of its replies come back. */
@@ -57,14 +75,6 @@ class BankProxy {
                 return null;
             }
         });
-    }
-
-    private boolean linkState(Supplier<JsonNode> action) {
-        JsonNode response = call(action);
-        if (response != null && response.path("enabled").isBoolean()) {
-            return response.path("enabled").booleanValue();
-        }
-        throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "The bank proxy returned no link state");
     }
 
     private static <T> T call(Supplier<T> action) {

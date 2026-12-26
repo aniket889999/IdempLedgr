@@ -1,0 +1,689 @@
+"use strict";
+
+const app = document.getElementById("app");
+const SESSION = "idempledgr.session";
+const UNANSWERED = "idempledgr.unanswered-payment";
+const LAST = "idempledgr.last-payment";
+const PEOPLE = {
+  customer: { name: "Customer", does: "Send money and track payments", home: "home" },
+  operator: { name: "Bank operator", does: "Watch the ledger and upload bank files", home: "overview" },
+  reviewer: { name: "Reviewer", does: "Approve or refuse risky refunds", home: "approvals" }
+};
+const CONTACTS = [
+  ["Asha Kirana Store", "asha-kirana@demo"],
+  ["Ravi Sharma", "ravi@demo"],
+  ["City Electricity", "city-electricity@demo"],
+  ["Closed account", "closed-account@demo", "The bank always declines this one"]
+];
+const LINKS = { ONLINE: "Online", REPLIES_LOST: "Replies lost", OFFLINE: "Offline" };
+// Each page has a menu name, a short name for the tab bar, and an icon.
+const MENU = {
+  home: ["Home", "Home", "M4 11 12 4l8 7v9h-5v-6H9v6H4z"],
+  send: ["Send money", "Send", "M21 3 10 14M21 3l-7 18-4-7-7-4z"],
+  payments: ["My payments", "Payments", "M5 3h14v18l-3-2-2 2-2-2-2 2-2-2-3 2zM9 8h6M9 12h6"],
+  overview: ["Overview", "Overview", "M4 20V11M10 20V4M16 20v-7M21 20H3"],
+  files: ["Bank files", "Files", "M6 3h8l4 4v14H6zM14 3v4h4M9 13h6M9 17h4"],
+  approvals: ["Approvals", "Approvals", "M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM9 12l2 2 4-4"],
+  compare: ["Why it matters", "Compare", "M12 4v16M8 20h8M5 7h14M5 7l-3 7h6zM19 7l-3 7h6z"],
+  guide: ["Guided demo", "Guide", "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM10 8l6 4-6 4z"]
+};
+const ICONS = {
+  brand: "M5 4h14v16H5zM5 12h14M9 16h6",
+  person: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21c0-4 3.5-6 8-6s8 2 8 6",
+  logout: "M14 4H5v16h9M10 12h11M17 8l4 4-4 4"
+};
+const NAV = {
+  CUSTOMER: ["home", "send", "payments", "compare", "guide"],
+  OPERATOR: ["overview", "files", "compare", "guide"],
+  REVIEWER: ["approvals", "overview", "compare", "guide"]
+};
+
+let session = JSON.parse(sessionStorage.getItem(SESSION) || "null");
+let link = null;
+let draft = null;
+let leavePage = () => {};
+const linkWatchers = new Set();
+
+// ---------- helpers ----------
+
+function h(tag, attributes, ...children) {
+  const element = document.createElement(tag);
+  for (const [name, value] of Object.entries(attributes || {})) {
+    if (value === undefined || value === null || value === false) continue;
+    if (name.startsWith("on")) element.addEventListener(name.slice(2), value);
+    else element.setAttribute(name, value === true ? "" : value);
+  }
+  element.append(...children.flat().filter(child => child !== null && child !== undefined && child !== false));
+  return element;
+}
+
+// Replaces the contents and skips parts that do not apply.
+function fill(element, ...children) {
+  element.replaceChildren(...children.flat().filter(child => child !== null && child !== undefined && child !== false));
+}
+
+function icon(path) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  const line = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  line.setAttribute("d", path);
+  svg.append(line);
+  return svg;
+}
+
+function money(value) {
+  const paise = BigInt(value);
+  const absolute = paise < 0n ? -paise : paise;
+  return (paise < 0n ? "−" : "") + "₹" + new Intl.NumberFormat("en-IN").format(absolute / 100n) + "." +
+    (absolute % 100n).toString().padStart(2, "0");
+}
+
+/** Turns "35" or "35.50" into whole paise, or null. Money never passes through floating point. */
+function toPaise(value) {
+  const match = /^(\d{1,9})(?:\.(\d{1,2}))?$/.exec(value.trim());
+  if (!match) return null;
+  const paise = BigInt(match[1]) * 100n + BigInt((match[2] || "").padEnd(2, "0"));
+  return paise > 0n ? paise : null;
+}
+
+function duration(seconds) {
+  if (seconds < 60) return seconds + "s";
+  if (seconds < 3600) return Math.floor(seconds / 60) + "m " + seconds % 60 + "s";
+  return Math.floor(seconds / 3600) + "h " + Math.floor(seconds % 3600 / 60) + "m";
+}
+
+const wait = millis => new Promise(resolve => setTimeout(resolve, millis));
+const stateName = state => ({ PENDING: "Sending", UNKNOWN: "Held safely", PAID: "Paid", REFUNDED: "Refunded" })[state] || state;
+const statePill = state => h("span", { class: "pill " + state.toLowerCase() }, stateName(state));
+const contactName = reference => (CONTACTS.find(contact => contact[1] === reference) || [])[0] ||
+  ({ "comparison-demo": "Comparison test", "load-test-recipient": "Load test" })[reference] || reference;
+const clock = value => new Date(value).toLocaleTimeString();
+
+function say(element, text, kind) {
+  element.className = "message" + (kind ? " " + kind : "");
+  element.textContent = text;
+}
+
+/** Calls the ledger with the signed-in user's own token. */
+async function api(path, options = {}) {
+  const headers = { ...options.headers };
+  if (session) {
+    if (session.role === "CUSTOMER") headers.Authorization = "Bearer " + session.token;
+    else headers["X-Operator-Token"] = session.token;
+  }
+  let body = options.body;
+  if (options.json !== undefined) {
+    headers["Content-Type"] = "application/json";
+    body = JSON.stringify(options.json);
+  }
+  const response = await fetch(path, { method: options.method || "GET", headers, body });
+  const result = await response.json().catch(() => ({}));
+  if (response.ok) return { status: response.status, body: result };
+  if (response.status === 401 && session) signOut();
+  const error = new Error(result.detail || "The ledger did not answer (" + response.status + ")");
+  error.status = response.status;
+  throw error;
+}
+
+/** Runs now and then every 1.5 seconds until the user leaves the page. */
+function live(task) {
+  let active = true;
+  (async () => {
+    while (active) {
+      try { await task(() => active); } catch (error) { if (!session) return; }
+      await wait(1500);
+    }
+  })();
+  return () => { active = false; };
+}
+
+function go(page) {
+  if (location.hash === "#/" + page) render();
+  else location.hash = "#/" + page;
+}
+
+function signOut() {
+  session = null;
+  draft = null;
+  sessionStorage.removeItem(SESSION);
+  sessionStorage.removeItem(LAST);
+  history.replaceState(null, "", "/");
+  render();
+}
+
+const brand = () => h("div", { class: "brand" }, h("i", {}, icon(ICONS.brand)), "IdempLedgr");
+
+// ---------- sign in ----------
+
+function loginPage() {
+  const username = h("input", { id: "username", autocomplete: "username", required: true });
+  const password = h("input", { id: "password", type: "password", autocomplete: "current-password", required: true });
+  const message = h("p", { class: "message", role: "alert" });
+  const submit = h("button", { class: "primary wide", type: "submit" }, "Log in");
+  const choices = Object.entries(PEOPLE).map(([id, person]) => {
+    const choice = h("button", { type: "button", "aria-pressed": "false", onclick: () => {
+      username.value = id;
+      password.value = id + "-demo";
+      choices.forEach(other => other.setAttribute("aria-pressed", String(other === choice)));
+      say(message, "Password filled in. Select Log in.");
+    } }, icon({ customer: ICONS.person, operator: MENU.files[2], reviewer: MENU.approvals[2] }[id]),
+      h("span", {}, h("strong", {}, person.name), h("span", { class: "subtle small does" }, person.does)));
+    return choice;
+  });
+  const form = h("form", { onsubmit: async event => {
+    event.preventDefault();
+    submit.disabled = true;
+    try {
+      const { body } = await api("/demo/session", { method: "POST",
+        json: { username: username.value, password: password.value } });
+      session = body;
+      sessionStorage.setItem(SESSION, JSON.stringify(session));
+      go(PEOPLE[session.role.toLowerCase()].home);
+    } catch (error) {
+      say(message, error.message, "bad");
+      submit.disabled = false;
+    }
+  } },
+  h("label", { for: "username" }, "Username"), username,
+  h("label", { for: "password" }, "Password"), password,
+  message, submit);
+  app.replaceChildren(h("main", { class: "login" },
+    h("section", { class: "welcome" }, brand(),
+      h("div", {}, h("h1", {}, "When the bank goes silent, we don’t guess"),
+        h("p", { class: "lead" }, "Your money stays safe until the bank gives a final answer. Nobody pays twice."))),
+    h("section", { class: "signin" }, h("h2", {}, "Log in"),
+      h("p", { class: "subtle" }, "Choose a user, or type your details."),
+      h("div", { class: "people" }, choices), form)));
+}
+
+// ---------- signed-in shell ----------
+
+function shell(current, page) {
+  const nav = h("nav", { class: "tabs", "aria-label": "Main" }, NAV[session.role].map(id => {
+    const [full, short, path] = MENU[id];
+    return h("a", { href: "#/" + id, "aria-label": full, "aria-current": id === current ? "page" : null, "data-page": id },
+      icon(path), h("span", { class: "full" }, full), h("span", { class: "short" }, short));
+  }));
+  const person = PEOPLE[session.role.toLowerCase()];
+  const message = h("span", { class: "small", role: "status" });
+  const buttons = Object.entries(LINKS).map(([mode, label]) => h("button", {
+    type: "button", class: { REPLIES_LOST: "silent", OFFLINE: "off" }[mode], "data-mode": mode,
+    onclick: async () => {
+      message.textContent = "";
+      try { showLink((await api("/demo/bank-link", { method: "PUT", json: { mode } })).body.mode); }
+      catch (error) { message.textContent = error.message; }
+    }
+  }, label));
+  const watch = () => buttons.forEach(button =>
+    button.setAttribute("aria-pressed", String(button.dataset.mode === link)));
+  linkWatchers.clear();
+  linkWatchers.add(watch);
+  watch();
+  app.replaceChildren(h("div", { class: "shell" },
+    h("aside", { class: "side" }, brand(), nav,
+      h("div", { class: "who" },
+        h("div", {}, h("strong", {}, person.name), h("div", { class: "subtle small" }, "Signed in")),
+        h("button", { type: "button", onclick: signOut, "aria-label": "Log out", title: "Log out" }, icon(ICONS.logout)))),
+    h("div", { class: "controls" }, h("span", { class: "subtle small" }, "Bank connection"),
+      h("div", { class: "switch", role: "group", "aria-label": "Bank connection" }, buttons), message),
+    h("main", { class: "content" }, h("div", { class: "page stack" }, page))));
+}
+
+function showLink(mode) {
+  link = mode;
+  linkWatchers.forEach(watch => watch());
+}
+
+const refreshLink = async () => showLink((await api("/demo/bank-link")).body.mode);
+
+// ---------- customer ----------
+
+function paymentList(payments, limit) {
+  if (payments.length === 0) return h("p", { class: "empty" }, "No payments yet. Send money to see one here.");
+  return h("ul", { class: "list" }, payments.slice(0, limit).map(payment => h("li", {},
+    h("a", { href: "#/payment/" + payment.id },
+      h("span", { class: "avatar", "aria-hidden": "true" }, contactName(payment.recipient).charAt(0).toUpperCase()),
+      h("span", { style: "min-width:0" }, h("strong", {}, contactName(payment.recipient)),
+        h("span", { class: "subtle small" }, clock(payment.createdAt))),
+      h("span", { class: "end" }, h("span", { class: "money" }, money(payment.amountPaise)), statePill(payment.state))))));
+}
+
+function homePage() {
+  const balance = h("strong", {}, "—");
+  const held = h("strong", {}, "—");
+  const recent = h("div", {}, h("p", { class: "empty" }, "Loading…"));
+  shell("home", [
+    h("h1", {}, "Your account"),
+    h("section", { class: "panel balance", "aria-label": "Balance" },
+      h("div", {}, h("span", {}, "Available balance"), balance),
+      h("div", {}, h("span", {}, "Held safely"), held),
+      h("a", { class: "button", href: "#/send" }, "Send money")),
+    h("section", { class: "panel" },
+      h("div", { class: "row between" }, h("h2", {}, "Recent payments"), h("a", { href: "#/payments" }, "See all")), recent),
+    h("section", { class: "panel row between" },
+      h("div", {}, h("h2", {}, "New here?"), h("p", { class: "subtle" }, "Break the bank connection and see what happens to your money.")),
+      h("a", { class: "button", href: "#/guide" }, "Start the guided demo"))
+  ]);
+  return live(async active => {
+    const { body } = await api("/demo/wallet");
+    if (!active()) return;
+    balance.textContent = money(body.balancePaise);
+    held.textContent = money(body.heldPaise);
+    replaceKeepingFocus(recent, paymentList(body.payments, 5));
+    await refreshLink();
+  });
+}
+
+/** Refreshes a list without taking keyboard focus away from the link the user is on. */
+function replaceKeepingFocus(holder, content) {
+  if (holder.firstChild && holder.firstChild.isEqualNode(content)) return;
+  const href = holder.contains(document.activeElement) ? document.activeElement.getAttribute("href") : null;
+  holder.replaceChildren(content);
+  if (href) [...holder.querySelectorAll("a")].find(item => item.getAttribute("href") === href)?.focus();
+}
+
+function paymentsPage() {
+  const all = h("div", {}, h("p", { class: "empty" }, "Loading…"));
+  shell("payments", [h("h1", {}, "My payments"),
+    h("p", { class: "subtle" }, "Select a payment to see where the money is. The latest 15 are shown."),
+    h("section", { class: "panel" }, all)]);
+  return live(async active => {
+    const { body } = await api("/demo/wallet");
+    if (active()) replaceKeepingFocus(all, paymentList(body.payments));
+    await refreshLink();
+  });
+}
+
+function sendPage() {
+  const saved = JSON.parse(localStorage.getItem(UNANSWERED) || "null");
+  if (saved) return reviewPage(saved, true);
+  if (draft) return reviewPage(draft, false);
+  const recipient = h("input", { id: "recipient", required: true, maxlength: "200", placeholder: "name@demo" });
+  const amount = h("input", { id: "amount", class: "amount", required: true, inputmode: "decimal", placeholder: "35.00" });
+  const message = h("p", { class: "message", role: "alert" });
+  const contacts = CONTACTS.map(([name, reference, note]) => h("button", { type: "button", "aria-pressed": "false",
+    onclick: event => {
+      recipient.value = reference;
+      contacts.forEach(other => other.setAttribute("aria-pressed", String(other === event.currentTarget)));
+      amount.focus();
+    } }, name, h("br"), h("small", {}, note || reference)));
+  shell("send", [h("h1", {}, "Send money"),
+    h("form", { class: "panel", onsubmit: event => {
+      event.preventDefault();
+      const paise = toPaise(amount.value);
+      if (paise === null) { say(message, "Enter an amount in rupees, such as 35 or 35.50.", "bad"); return; }
+      if (!recipient.value.trim()) { say(message, "Choose who to pay.", "bad"); return; }
+      // The key is made once, so pressing Pay again can never create a second payment.
+      draft = { key: crypto.randomUUID(), recipient: recipient.value.trim(), paise: paise.toString() };
+      render();
+    } },
+    h("h2", {}, "1. Who are you paying?"), h("div", { class: "contacts" }, contacts),
+    h("label", { for: "recipient" }, "Payment ID"), recipient,
+    h("h2", { style: "margin-top:26px" }, "2. How much?"),
+    h("label", { for: "amount" }, "Amount in rupees"), amount, message,
+    h("button", { class: "primary wide", type: "submit" }, "Continue"))]);
+  return live(refreshLink);
+}
+
+async function submitPayment(payment) {
+  const { body: wallet } = await api("/demo/wallet");
+  // The amount is written as digits, because JSON numbers in JavaScript lose precision when large.
+  return api("/payments", { method: "POST",
+    headers: { "Content-Type": "application/json", "Idempotency-Key": payment.key },
+    body: '{"senderAccountId":' + JSON.stringify(wallet.accountId) + ',"recipientReference":' +
+      JSON.stringify(payment.recipient) + ',"amountPaise":' + payment.paise + "}" });
+}
+
+function reviewPage(payment, unanswered) {
+  const message = h("p", { class: "message", role: "status" }, unanswered
+    ? "This payment got no answer from the ledger. Try again safely: it cannot debit you twice." : "");
+  const cancel = h("button", { type: "button", onclick: () => { draft = null; go("send"); } }, "Change");
+  cancel.hidden = unanswered;
+  const pay = h("button", { type: "button", class: "primary", onclick: async () => {
+    pay.disabled = cancel.disabled = true;
+    say(message, "Sending…");
+    // Remember it before sending, so a reload cannot lose a payment that has no answer yet.
+    localStorage.setItem(UNANSWERED, JSON.stringify(payment));
+    try {
+      const { body } = await submitPayment(payment);
+      localStorage.removeItem(UNANSWERED);
+      draft = null;
+      sessionStorage.setItem(LAST, JSON.stringify({ ...payment, id: body.id }));
+      go("payment/" + body.id);
+    } catch (error) {
+      pay.disabled = cancel.disabled = false;
+      // Only a 4xx says for certain that this request created no payment.
+      if (error.status >= 400 && error.status < 500) {
+        localStorage.removeItem(UNANSWERED);
+        cancel.hidden = false;
+        draft = payment;
+        say(message, error.message, "bad");
+      } else {
+        cancel.hidden = true;
+        pay.textContent = "Try again safely";
+        say(message, "No answer from the ledger. Try again safely: it cannot debit you twice.", "bad");
+      }
+    }
+  } }, unanswered ? "Try again safely" : "Pay " + money(payment.paise));
+  shell("send", [h("h1", {}, "Check and pay"),
+    h("section", { class: "panel" },
+      h("p", { class: "subtle" }, "You are paying"),
+      h("p", { class: "lost plain" }, money(payment.paise)),
+      h("dl", { class: "facts" }, h("dt", {}, "To"), h("dd", {}, contactName(payment.recipient)),
+        h("dt", {}, "Payment ID"), h("dd", {}, payment.recipient)),
+      message, h("div", { class: "row" }, pay, cancel))]);
+  return live(refreshLink);
+}
+
+function flow(state) {
+  const silent = state === "UNKNOWN";
+  const finished = state === "PAID" || state === "REFUNDED";
+  const steps = [
+    ["done", "✓", "Money left your account", "Taken once"],
+    ["done", "✓", "Held safely", "Nobody can spend it"],
+    finished ? ["done", "✓", "Bank answered", "The answer is final"]
+      : ["wait", silent ? "?" : "3", silent ? "Bank is silent" : "Asking the bank", silent ? "We keep asking" : "Usually takes a moment"],
+    state === "PAID" ? ["done", "✓", "Paid", "The receiver has it"]
+      : state === "REFUNDED" ? ["refund", "↩", "Refunded", "The money is back"]
+      : ["", "4", "Paid or refunded", "Only after a final answer"]
+  ];
+  return h("ol", { class: "flow" }, steps.map(([kind, mark, title, detail]) =>
+    h("li", { class: kind || null, "data-mark": mark }, h("strong", {}, title), h("span", { class: "subtle small" }, detail))));
+}
+
+function paymentPage(id) {
+  const holder = h("div", {}, h("p", { class: "empty" }, "Loading…"));
+  const last = JSON.parse(sessionStorage.getItem(LAST) || "null");
+  const message = h("p", { class: "message", role: "status" });
+  const repeat = last && last.id === id ? h("section", { class: "panel" },
+    h("h2", {}, "What if you press Pay twice?"),
+    h("p", { class: "subtle" }, "Send exactly the same request again and see if you are charged twice."),
+    h("button", { type: "button", style: "margin-top:14px", onclick: async event => {
+      const button = event.currentTarget;
+      button.disabled = true;
+      try {
+        const { status, body } = await submitPayment(last);
+        say(message, status === 200 && body.id === id ? "Same payment returned. You were not charged again."
+          : "The ledger returned a different payment.", status === 200 && body.id === id ? "good" : "bad");
+      } catch (error) { say(message, error.message, "bad"); }
+      button.disabled = false;
+    } }, "Send it again"), message) : null;
+  shell("payments", [h("a", { href: "#/payments" }, "← My payments"), h("h1", {}, "Where is my money?"),
+    h("section", { class: "panel" }, holder), repeat]);
+  return live(async active => {
+    let story;
+    try { story = (await api("/payments/" + encodeURIComponent(id) + "/story")).body; }
+    catch (error) {
+      if (active() && session) holder.replaceChildren(h("p", { class: "message bad" }, error.message));
+      return;
+    }
+    if (!active()) return;
+    const seconds = story.nextCheckAt ? Math.max(0, Math.ceil((Date.parse(story.nextCheckAt) - Date.now()) / 1000)) : 0;
+    fill(holder,
+      h("div", { class: "row between" }, h("p", { class: "headline money" }, money(story.amountPaise)), statePill(story.state)),
+      flow(story.state), h("p", { class: "headline", style: "margin-top:22px" }, story.headline),
+      h("ol", { class: "timeline" }, story.steps.map(step => h("li", {}, step.text, h("time", { datetime: step.at }, clock(step.at))))),
+      story.state === "UNKNOWN" && h("p", { class: "subtle small", style: "margin-top:14px" }, "Asked the bank again " + story.bankChecks +
+        (story.bankChecks === 1 ? " time" : " times") + ". Next check " + (seconds ? "in " + duration(seconds) : "now") + "."));
+    await refreshLink();
+  });
+}
+
+// ---------- staff ----------
+
+function badge(count) {
+  const item = app.querySelector('[data-page="approvals"]');
+  if (!item) return;
+  item.querySelector(".count")?.remove();
+  if (count) item.append(h("span", { class: "count" }, String(count)));
+}
+
+const taskCount = review => review.waitingDeclines.length + review.conflicts.length + review.overduePayments.length;
+
+function overviewPage() {
+  const holder = h("div", { class: "stack" }, h("p", { class: "empty" }, "Loading…"));
+  shell("overview", [h("h1", {}, "Ledger overview"),
+    h("p", { class: "subtle" }, "Every rupee is in exactly one place. The ledger checks this all the time."), holder]);
+  return live(async active => {
+    const { body } = await api("/demo/state");
+    if (!active()) return;
+    const names = new Map(body.accounts.map(account => [account.id, account.label]));
+    const broken = body.ledger.rules.filter(rule => rule.violations > 0).map(rule => rule.name + " (" + rule.violations + ")");
+    fill(holder,
+      h("section", { class: "panel totals" }, [["Total money", body.ledger.totalPaise], ["In customer accounts", body.ledger.customerPaise],
+        ["Held safely", body.ledger.inTransitPaise], ["Paid out", body.ledger.settledPaise]].map(([label, value]) =>
+        h("div", {}, h("span", {}, label), h("strong", {}, money(value))))),
+      h("section", { class: "panel" }, h("div", { class: "row between" }, h("h2", {}, "All recent payments"),
+        h("div", { class: "row" },
+          h("span", { class: "pill " + (body.unknownPayments ? "warn" : "good") }, body.unknownPayments
+            ? body.unknownPayments + " waiting for the bank, oldest " + duration(body.oldestUnknownSeconds) : "None waiting for the bank"),
+          h("span", { class: "pill " + (body.ledger.healthy ? "good" : "bad") }, body.ledger.healthy
+            ? "Ledger checks passed" : "Check failed: " + broken.join(", ")))),
+        body.payments.length === 0 ? h("p", { class: "empty" }, "No payments yet.") : h("div", { class: "table" }, h("table", {},
+          h("thead", {}, h("tr", {}, ["Payment", "From", "To", "Amount", "Status"].map((name, index) => h("th", { scope: "col", class: index < 2 ? "optional" : null }, name)))),
+          h("tbody", {}, body.payments.map(payment => h("tr", {}, h("td", { class: "optional" }, h("code", { title: payment.id }, payment.id.slice(0, 8))),
+            h("td", { class: "optional" }, names.get(payment.senderAccountId) || "Account"), h("td", {}, contactName(payment.recipient)),
+            h("td", { class: "money" }, money(payment.amountPaise)), h("td", {}, statePill(payment.state)))))))));
+    badge(taskCount(body.review));
+    await refreshLink();
+  });
+}
+
+const RESULTS = {
+  RESOLVED: "Payment completed", AWAITING_APPROVAL: "Decline waits for the reviewer", ALREADY_FINAL: "Already finished, and it matches",
+  DUPLICATE: "Already imported. No money moved", UNKNOWN_REFERENCE: "Payment not known to this ledger", AMOUNT_MISMATCH: "Wrong amount",
+  PAYMENT_PENDING: "Payment is still being sent", FINAL_ANSWER_CONFLICT: "Conflicts with the final answer", STORED_LINE_CONFLICT: "Conflicts with an earlier file"
+};
+
+function filesPage() {
+  let genuine = null;
+  let heldNow = [];
+  const csv = h("textarea", { id: "csv", spellcheck: "false", placeholder: "Get today’s file first" });
+  const message = h("p", { class: "message", role: "status" });
+  const results = h("div", {});
+  const originalText = h("p", { class: "subtle small" });
+  const showOriginal = () => {
+    originalText.textContent = !genuine ? "" : csv.value === genuine.csv ? "This is the bank’s original file, with its signature."
+      : "This file was edited. The bank’s signature no longer matches it.";
+  };
+  csv.addEventListener("input", showOriginal);
+  const upload = h("button", { type: "button", class: "primary", disabled: true, onclick: async () => {
+    upload.disabled = true;
+    results.replaceChildren();
+    try {
+      const { body } = await api("/settlement-files", { method: "POST", body: csv.value,
+        headers: { "Content-Type": "text/csv", "X-Bank-Signature": genuine.signature } });
+      const needsApproval = body.awaitingApproval ? " " + body.awaitingApproval + " wait for the reviewer." : "";
+      say(message, "File accepted. " + body.resolved + (body.resolved === 1 ? " held payment" : " held payments") + " completed." + needsApproval, "good");
+      const shown = body.results.filter(row => !["DUPLICATE", "ALREADY_FINAL"].includes(row.result));
+      results.replaceChildren(shown.length === 0 ? h("p", { class: "subtle" }, body.rows + " rows checked. Nothing else needed to change.")
+        : h("div", { class: "table" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "Payment"), h("th", { scope: "col" }, "Result"))),
+          h("tbody", {}, shown.map(row => h("tr", {}, h("td", {}, h("code", {}, row.bankReference.slice(0, 8))), h("td", {}, RESULTS[row.result] || row.result)))))));
+    } catch (error) {
+      say(message, "File refused. " + error.message + ".", "bad");
+    }
+    upload.disabled = false;
+  } }, "Upload to the ledger");
+  const tamper = h("button", { type: "button", disabled: true, onclick: () => {
+    const target = heldNow[0];
+    const reference = target ? target.id : crypto.randomUUID();
+    const rows = csv.value.trimEnd().split("\n").filter(row => !row.startsWith(reference));
+    csv.value = [...rows, reference + ",CREDITED," + (target ? target.amountPaise : "3500")].join("\n") + "\n";
+    say(message, "Added a fake row that says the bank paid " + reference.slice(0, 8) + ". Now upload it.");
+    results.replaceChildren();
+    showOriginal();
+  } }, "Make a fake file");
+  const get = h("button", { type: "button", onclick: async () => {
+    try {
+      genuine = (await api("/demo/bank-file")).body;
+      csv.value = genuine.csv;
+      upload.disabled = tamper.disabled = false;
+      results.replaceChildren();
+      const rows = genuine.csv.trimEnd().split("\n").length - 1;
+      say(message, "The bank’s signed file has " + rows + (rows === 1 ? " payment." : " payments."));
+      showOriginal();
+    } catch (error) { say(message, error.message, "bad"); }
+  } }, "Get today’s bank file");
+  const held = h("p", { class: "subtle" });
+  shell("files", [h("h1", {}, "Bank files"),
+    h("p", { class: "subtle" }, "The bank sends a signed list of what it really paid. It can finish held payments even when the live connection is down."),
+    h("section", { class: "panel" }, held, h("div", { class: "row", style: "margin-top:14px" }, get, tamper, upload), message, results,
+      h("label", { for: "csv" }, "File contents"), csv, originalText)]);
+  return live(async active => {
+    const { body } = await api("/demo/state");
+    if (!active()) return;
+    heldNow = body.payments.filter(payment => payment.state === "UNKNOWN");
+    held.textContent = body.unknownPayments === 0 ? "No payment is held right now."
+      : body.unknownPayments + (body.unknownPayments === 1 ? " payment is" : " payments are") + " held and waiting for the bank.";
+    await refreshLink();
+  });
+}
+
+function approvalsPage() {
+  const message = h("p", { class: "message", role: "status" });
+  const holder = h("div", {}, h("p", { class: "empty" }, "Loading…"));
+  let shown = "";
+  shell("approvals", [h("h1", {}, "Approvals"),
+    h("p", { class: "subtle" }, "A bank file alone can never refund money. You approve it, and the ledger asks the bank one more time."),
+    h("section", { class: "panel" }, message, holder)]);
+  const approve = async (item, button) => {
+    button.disabled = true;
+    try {
+      const { body } = await api("/settlement-declines/" + item.bankReference + "/approval", { method: "POST" });
+      say(message, body.result === "REFUNDED" ? "The bank confirmed the decline. " + money(item.amountPaise) + " went back to the sender."
+        : "The bank says it was paid, so nothing was refunded.", "good");
+    } catch (error) { say(message, error.message, "bad"); button.disabled = false; }
+  };
+  const close = async (item, note, button) => {
+    button.disabled = true;
+    try {
+      await api("/review/conflicts/" + item.id + "/resolution", { method: "POST", json: { note } });
+      say(message, "Conflict closed. No money moved.", "good");
+    } catch (error) { say(message, error.message, "bad"); button.disabled = false; }
+  };
+  return live(async active => {
+    const { body } = await api("/review");
+    if (!active()) return;
+    badge(taskCount(body));
+    // Redraw only when something changed, so a half-written note is not lost.
+    const key = JSON.stringify([body.waitingDeclines.map(item => item.bankReference), body.conflicts.map(item => item.id),
+      body.overduePayments.map(item => item.paymentId)]);
+    if (key !== shown) {
+      shown = key;
+      const tasks = [
+        ...body.waitingDeclines.map(item => h("div", { class: "task" }, h("h3", {}, "Refund " + money(item.amountPaise) + "?"),
+          h("p", { class: "subtle" }, "A bank file says payment " + item.bankReference.slice(0, 8) + " was declined. Uploaded by " + item.requestedBy + "."),
+          h("button", { type: "button", class: "primary", style: "margin-top:12px", onclick: event => approve(item, event.currentTarget) }, "Approve and ask the bank"))),
+        ...body.conflicts.map(item => {
+          const note = h("input", { "aria-label": "Note", placeholder: "What did you do about it?", maxlength: "1000" });
+          return h("div", { class: "task" }, h("h3", {}, "Conflict: " + (RESULTS[item.reason] || item.reason)),
+            h("p", { class: "subtle" }, "Payment " + item.bankReference.slice(0, 8) + ". The bank says " + item.bankAnswer +
+              ", and the ledger says " + (item.ledgerState || "no such payment") + "."),
+            h("div", { class: "row", style: "margin-top:12px" }, h("div", { style: "flex:1 1 220px" }, note),
+              h("button", { type: "button", onclick: event => close(item, note.value, event.currentTarget) }, "Close with note")));
+        }),
+        ...body.overduePayments.map(item => h("div", { class: "task" }, h("h3", {}, money(item.amountPaise) + " held for " + duration(item.unknownSeconds)),
+          h("p", { class: "subtle" }, "Payment " + item.paymentId.slice(0, 8) + ". Contact the bank. The money stays held.")))
+      ];
+      holder.replaceChildren(...(tasks.length ? tasks : [h("p", { class: "empty" }, "Nothing needs your approval.")]));
+    }
+    await refreshLink();
+  });
+}
+
+// ---------- comparison and guide ----------
+
+function comparePage() {
+  const message = h("p", { class: "message", role: "status" });
+  let busy = false;
+  const side = title => {
+    const parts = { lost: h("p", { class: "lost" }, "—"), detail: h("p", { class: "subtle" }), tiles: h("div", { class: "tiles", "aria-hidden": "true" }) };
+    parts.tiles.append(...Array.from({ length: 20 }, () => h("i")));
+    parts.root = h("div", {}, h("h3", {}, title), parts.lost, h("p", { class: "subtle" }, "lost by paying twice"), parts.tiles, parts.detail);
+    return parts;
+  };
+  const simple = side("A simple ledger that refunds on timeout");
+  const ours = side("IdempLedgr");
+  const fill = (parts, data, done, waiting) => {
+    const states = ["waiting", "paid", "refunded"].flatMap(state => Array(data[state]).fill(state));
+    [...parts.tiles.children].forEach((tile, index) => { tile.className = states[index] || ""; });
+    parts.lost.textContent = done ? money(data.lostPaise) : "…";
+    parts.lost.className = "lost" + (done ? (data.lostPaise === "0" ? " good" : " bad") : "");
+    parts.detail.textContent = [data.waiting && data.waiting + " " + waiting, data.paid && data.paid + " paid once",
+      data.refunded && data.refunded + " refunded" + (done ? ", but the bank had already paid " + data.refundedButCredited : "")]
+      .filter(Boolean).join(" · ");
+  };
+  const show = report => {
+    busy = report.phase === "REPLIES_LOST" || report.phase === "BANK_BACK";
+    if (report.phase !== "READY") {
+      fill(simple, report.simpleLedger, report.phase === "DONE", "waiting");
+      fill(ours, report.idempLedgr, report.phase === "DONE", "held safely");
+      say(message, { REPLIES_LOST: "The bank gets every payment, but its replies are being lost…", BANK_BACK: "Replies are back. Checking what the bank really did…",
+        DONE: "Checked against the bank’s own records.", FAILED: "The comparison did not finish, so no result is shown. Run it again." }[report.phase]);
+    }
+    enable();
+  };
+  const run = h("button", { type: "button", class: "primary", onclick: async () => {
+    busy = true;
+    enable();
+    try { show((await api("/demo/comparison", { method: "POST" })).body); }
+    catch (error) { busy = false; say(message, error.message, "bad"); enable(); }
+  } }, "Run comparison");
+  const enable = () => { run.disabled = busy || link !== "ONLINE"; run.title = link === "ONLINE" || busy ? "" : "Set the bank to Online first"; };
+  shell("compare", [h("h1", {}, "Why it matters"),
+    h("p", { class: "subtle" }, "Send the same 20 payments of ₹35 through two ledgers while the bank’s replies are lost."),
+    h("section", { class: "panel" }, run, h("div", { class: "sides" }, simple.root, ours.root), message,
+      h("p", { class: "subtle small" }, "The simple ledger was written for this demo. It is not any real company’s system."))]);
+  linkWatchers.add(enable);
+  enable();
+  const poll = live(async active => {
+    await refreshLink();
+    do {
+      const { body } = await api("/demo/comparison");
+      if (!active()) return;
+      show(body);
+      if (busy) await wait(400);
+    } while (busy && active());
+  });
+  return poll;
+}
+
+function guidePage() {
+  const steps = [
+    ["Break the bank", "At the top of the page, set the bank connection to Replies lost. The bank will still get payments, but we won’t hear back."],
+    ["Send ₹35 as the customer", "Open Send money, choose Asha Kirana Store and pay. The payment turns to Held safely. It is not refunded, because the bank may have paid."],
+    ["Try to cheat as the operator", "Log out and log in as Bank operator. In Bank files, get today’s file, select Make a fake file and upload it. The ledger refuses it."],
+    ["Upload the real file", "Get today’s file again and upload it unchanged. The held payment completes, even though the live connection is still broken."],
+    ["Check as the customer", "Log in as the customer again. The payment says Paid, and you were charged once."],
+    ["Fix the bank", "Set the bank connection back to Online."]
+  ];
+  shell("guide", [h("h1", {}, "Guided demo"), h("p", { class: "subtle" }, "Follow these six steps to see the whole idea. It takes about two minutes."),
+    h("section", { class: "panel" }, h("ol", { class: "steps" }, steps.map(([title, text]) =>
+      h("li", {}, h("div", {}, h("h3", {}, title), h("p", { class: "subtle" }, text)))))),
+    h("section", { class: "panel" }, h("h2", {}, "The one rule"), h("p", { class: "subtle", style: "margin:4px 0 20px" }, "Money moves only when the bank gives a final answer."),
+      h("div", { class: "rules" }, [["Bank says paid", "Paid", "The receiver has the money."], ["Bank says declined", "Refunded", "The money goes back once."],
+        ["Bank says nothing", "Held", "We keep asking. Nobody loses money."]].map(([when, then, detail]) =>
+        h("div", {}, h("span", { class: "subtle small" }, when), h("strong", {}, then), h("span", { class: "subtle" }, detail)))))]);
+  return live(refreshLink);
+}
+
+// ---------- routing ----------
+
+const PAGES = { home: homePage, send: sendPage, payments: paymentsPage, overview: overviewPage, files: filesPage,
+  approvals: approvalsPage, compare: comparePage, guide: guidePage };
+
+function render() {
+  leavePage();
+  leavePage = () => {};
+  linkWatchers.clear();
+  if (!session) { loginPage(); return; }
+  const [page, id] = location.hash.replace(/^#\//, "").split("/");
+  if (page === "payment" && id && session.role === "CUSTOMER") { leavePage = paymentPage(id); }
+  else if (NAV[session.role].includes(page)) { leavePage = PAGES[page](); }
+  else { go(PEOPLE[session.role.toLowerCase()].home); return; }
+  window.scrollTo(0, 0);
+}
+
+window.addEventListener("hashchange", render);
+render();

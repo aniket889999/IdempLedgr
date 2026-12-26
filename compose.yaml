@@ -26,6 +26,8 @@ services:
     environment:
       <<: *datasource
       SERVER_ADDRESS: "0.0.0.0"
+      # Demo key for the simulated bank only. Only this service receives it.
+      BANK_SIMULATOR_SETTLEMENT_PRIVATE_KEY: ${IDEMPLEDGR_BANK_PRIVATE_KEY:-MC4CAQAwBQYDK2VwBCIEIDec6aLDyEn+0+4MZCDSfdMHPRaY9o9qP3cHuzN+ojkp}
     ports:
       - "127.0.0.1:${IDEMPLEDGR_BANK_PORT:-8081}:8081"
     depends_on:
@@ -63,7 +65,9 @@ services:
       IDEMPLEDGR_ROLES_DEMO: REVIEW,UPLOAD,CLIENTS
       IDEMPLEDGR_ROLES_REVIEWER: REVIEW,APPROVE
       IDEMPLEDGR_DEMO_TOXIPROXY_URL: http://proxy:8474
+      IDEMPLEDGR_DEMO_BANK_URL: http://bank:8081
       IDEMPLEDGR_BANK_BASE_URL: http://proxy:8666
+      IDEMPLEDGR_BANK_SETTLEMENT_PUBLIC_KEY: ${IDEMPLEDGR_BANK_PUBLIC_KEY:-MCowBQYDK2VwAyEAMK2CA+WZ3mTdc08KuCIUGK+2qRe/N3+KSWD6mkKAMz0=}
     ports:
       - "127.0.0.1:${IDEMPLEDGR_PORT:-8080}:8080"
     depends_on:

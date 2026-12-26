@@ -1,5 +1,6 @@
 package dev.idempledgrbank;
 
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.UUID;
@@ -26,13 +27,17 @@ import org.springframework.web.server.ResponseStatusException;
 
 @RestController
 class BankSimulatorController {
+    /** Payments to this test recipient are always declined, as if the account were closed. */
+    private static final String CLOSED_ACCOUNT = "closed-account@demo";
     private static final Behavior NORMAL = new Behavior(Mode.CREDIT, 0);
 
     private final BankCreditStore store;
+    private final SettlementSigner signer;
     private final ConcurrentMap<UUID, Behavior> faults = new ConcurrentHashMap<>();
 
-    BankSimulatorController(BankCreditStore store) {
+    BankSimulatorController(BankCreditStore store, SettlementSigner signer) {
         this.store = store;
+        this.signer = signer;
     }
 
     @PostMapping("/credits")
@@ -42,7 +47,8 @@ class BankSimulatorController {
                 || credit.amountPaise() <= 0) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A bank reference, recipient, and positive amount are required");
         }
-        Behavior behavior = faults.getOrDefault(credit.bankReference(), NORMAL);
+        Behavior behavior = faults.getOrDefault(credit.bankReference(),
+                CLOSED_ACCOUNT.equals(credit.recipientReference()) ? new Behavior(Mode.DECLINE, 0) : NORMAL);
         if (behavior.mode() == Mode.DELAY_CREDIT || behavior.mode() == Mode.SILENT_BEFORE_CREDIT) {
             Thread.sleep(behavior.delayMillis());
         }
@@ -66,7 +72,7 @@ class BankSimulatorController {
     }
 
     @GetMapping(value = "/settlement-file", produces = "text/csv;charset=UTF-8")
-    ResponseEntity<String> settlementFile(
+    ResponseEntity<byte[]> settlementFile(
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date) {
         LocalDate day = date == null ? LocalDate.now(ZoneOffset.UTC) : date;
         StringBuilder csv = new StringBuilder(BankProtocol.SETTLEMENT_CSV_HEADER).append('\n');
@@ -75,9 +81,11 @@ class BankSimulatorController {
                     .append(line.finalAnswer()).append(',')
                     .append(line.amountPaise()).append('\n');
         }
+        byte[] file = csv.toString().getBytes(StandardCharsets.UTF_8);
         return ResponseEntity.ok()
+                .header(BankProtocol.SETTLEMENT_SIGNATURE_HEADER, signer.sign(file))
                 .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"settlement-" + day + ".csv\"")
-                .body(csv.toString());
+                .body(file);
     }
 
     @PutMapping("/faults/{reference}")

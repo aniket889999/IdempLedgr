@@ -64,17 +64,21 @@ class LedgerComparison {
     }
 
     synchronized Report start() {
-        if (current.phase() == Phase.REPLIES_LOST || current.phase() == Phase.BANK_BACK) {
+        if (running()) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "A comparison is already running");
         }
-        if (!proxy.enabled()) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "Reconnect the bank first");
+        if (proxy.link() != BankProxy.Link.ONLINE) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Set the bank to Online first");
         }
         proxy.loseReplies();
         TimeoutRefundLedger simple = new TimeoutRefundLedger(bank);
         current = new Run(simple, List.of(), Map.of(), Phase.REPLIES_LOST);
         threads.submit(() -> run(simple));
         return report();
+    }
+
+    boolean running() {
+        return current.phase() == Phase.REPLIES_LOST || current.phase() == Phase.BANK_BACK;
     }
 
     Report report() {
