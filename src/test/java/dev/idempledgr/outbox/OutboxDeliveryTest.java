@@ -42,6 +42,7 @@ import static org.awaitility.Awaitility.await;
 class OutboxDeliveryTest {
     private static final long OPENING_BALANCE = 10_000L;
     private static final long AMOUNT = 3_500L;
+    private static final String OPERATOR_TOKEN = "test-token";
     private static final Duration FAULT_DELAY = Duration.ofSeconds(2);
     private static final Duration WAIT_FOR_RECOVERY = Duration.ofSeconds(10);
     private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
@@ -416,6 +417,121 @@ class OutboxDeliveryTest {
         assertThat(settlementLines(payment.id())).isEqualTo(1);
     }
 
+    @Test
+    void creditAfterAWrongDeclineFileIsRecordedAndMakesTheLedgerUnhealthy() throws Exception {
+        SubmittedPayment payment = unresolvedPayment("DROP_REPLY_AFTER_CREDIT", FAULT_DELAY);
+        assertBankCreditedOnce(payment);
+        ResolutionStore store = ledger.getBean(ResolutionStore.class);
+        makeResolutionDue(payment);
+        Check inFlight = store.claimNext().orElseThrow();
+        long violationsBefore = bankConflicts();
+        String wrong = BankProtocol.SETTLEMENT_CSV_HEADER + "\n" + payment.id() + ",DECLINED,3500\n";
+        assertThat(importSettlement(wrong).path("resolved").intValue()).isEqualTo(1);
+        assertThat(state(payment)).isEqualTo("REFUNDED");
+        assertThat(bankConflicts()).isEqualTo(violationsBefore);
+
+        // The resolver had already asked the bank when the wrong file was applied.
+        assertThat(store.complete(inFlight, List.of(new BankClient.Attempt(Outcome.CREDITED, "late")))).isFalse();
+        assertThat(bankConflicts()).isEqualTo(violationsBefore + 1);
+        String genuine = bankSettlementFor(payment);
+        assertThat(importSettlement(genuine).path("rejected").intValue()).isEqualTo(1);
+        assertThat(importSettlement(genuine).path("rejected").intValue()).isEqualTo(1);
+
+        assertThat(bankConflicts()).isEqualTo(violationsBefore + 1);
+        List<JsonNode> saved = new ArrayList<>();
+        review().path("conflicts").forEach(conflict -> {
+            if (conflict.path("bankReference").stringValue().equals(payment.id().toString())) {
+                saved.add(conflict);
+            }
+        });
+        assertThat(saved).extracting(conflict -> conflict.path("source").stringValue())
+                .containsExactlyInAnyOrder("SETTLEMENT_FILE", "BANK_REPLY");
+        assertThat(saved).allSatisfy(conflict -> {
+            assertThat(conflict.path("reason").stringValue()).isEqualTo("FINAL_ANSWER_CONFLICT");
+            assertThat(conflict.path("bankAnswer").stringValue()).isEqualTo("CREDITED");
+            assertThat(conflict.path("ledgerState").stringValue()).isEqualTo("REFUNDED");
+        });
+        assertThat(saved).anySatisfy(conflict ->
+                assertThat(conflict.path("uploadedBy").stringValue()).isEqualTo("test-operator"));
+        assertThat(balance(payment)).isEqualTo(OPENING_BALANCE);
+        assertThat(ledgerLines(payment, "SETTLE")).isZero();
+    }
+
+    @Test
+    void operatorEndpointsRefuseMissingAndWrongTokens() throws Exception {
+        SubmittedPayment payment = unresolvedPayment("DROP_REPLY_AFTER_CREDIT", FAULT_DELAY);
+        String file = BankProtocol.SETTLEMENT_CSV_HEADER + "\n" + payment.id() + ",DECLINED,3500\n";
+
+        for (String token : List.of("", "wrong")) {
+            assertThat(send(importRequest(file).setHeader("X-Operator-Token", token)).statusCode()).isEqualTo(401);
+            assertThat(send(request(ledger, "/review").header("X-Operator-Token", token).GET()).statusCode())
+                    .isEqualTo(401);
+        }
+        assertThat(send(request(ledger, "/review").GET()).statusCode()).isEqualTo(401);
+
+        assertUnknownWithMoneyHeld(payment);
+    }
+
+    @Test
+    void reviewListsOverduePaymentsWithTheirBankReplies() throws Exception {
+        SubmittedPayment payment = unresolvedPayment("SILENT_BEFORE_CREDIT", FAULT_DELAY);
+        makeResolutionDue(payment);
+        resolver().resolveNext();
+        jdbc().sql("UPDATE payments SET deadline_at = CURRENT_TIMESTAMP - INTERVAL '1 second' WHERE id = :id")
+                .param("id", payment.id()).update();
+
+        List<JsonNode> overdue = new ArrayList<>();
+        review().path("overduePayments").forEach(item -> {
+            if (item.path("paymentId").stringValue().equals(payment.id().toString())) {
+                overdue.add(item);
+            }
+        });
+
+        assertThat(overdue).singleElement().satisfies(item -> {
+            assertThat(item.path("reason").stringValue()).isEqualTo("NO_FINAL_BANK_ANSWER");
+            assertThat(item.path("checks").longValue()).isEqualTo(1);
+            assertThat(item.path("latestBankReplies").get(0).stringValue()).contains("NOT_FOUND");
+        });
+        assertUnknownWithMoneyHeld(payment);
+    }
+
+    @Test
+    void aSilentBankDoesNotMakePaymentsWaitForEachOther() throws Exception {
+        List<SubmittedPayment> payments = new ArrayList<>();
+        for (int index = 0; index < 8; index++) {
+            SubmittedPayment payment = submitPayment();
+            fault(payment, "DROP_REPLY_AFTER_CREDIT", FAULT_DELAY);
+            payments.add(payment);
+        }
+        ledger.close();
+        ledger = startLedger(true);
+
+        // One at a time, eight 800 ms timeouts need at least 6.4 seconds.
+        await().atMost(Duration.ofSeconds(4)).untilAsserted(() -> assertThat(payments)
+                .allSatisfy(payment -> assertThat(state(payment)).isEqualTo("UNKNOWN")));
+        for (SubmittedPayment payment : payments) {
+            assertBankCreditedOnce(payment);
+        }
+    }
+
+    private JsonNode review() throws Exception {
+        HttpResponse<String> response = send(request(ledger, "/review")
+                .header("X-Operator-Token", OPERATOR_TOKEN).GET());
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+        return json().readTree(response.body());
+    }
+
+    private long bankConflicts() throws Exception {
+        JsonNode ledgerState = json().readTree(send(request(ledger, "/invariants").GET()).body());
+        for (JsonNode rule : ledgerState.path("rules")) {
+            if (rule.path("name").stringValue().equals("BankAnswerConflict")) {
+                assertThat(ledgerState.path("healthy").booleanValue()).isEqualTo(rule.path("violations").longValue() == 0);
+                return rule.path("violations").longValue();
+            }
+        }
+        throw new AssertionError("BankAnswerConflict is missing");
+    }
+
     private String bankSettlementFor(SubmittedPayment payment) throws Exception {
         String date = bank.getBean(JdbcClient.class).sql("""
                 SELECT CAST((recorded_at AT TIME ZONE 'UTC') AS date)
@@ -435,6 +551,7 @@ class OutboxDeliveryTest {
     private HttpRequest.Builder importRequest(String csv) {
         return request(ledger, "/settlement-files")
                 .setHeader("Content-Type", "text/csv")
+                .setHeader("X-Operator-Token", OPERATOR_TOKEN)
                 .POST(HttpRequest.BodyPublishers.ofString(csv));
     }
 
@@ -487,6 +604,7 @@ class OutboxDeliveryTest {
                 "--idempledgr.resolver.enabled=" + resolutionScheduled,
                 "--idempledgr.resolver.poll-interval=50ms",
                 "--idempledgr.bank.timeout=800ms",
+                "--idempledgr.operators.test-operator=" + OPERATOR_TOKEN,
                 "--idempledgr.bank.base-url=" + url(bank, ""));
     }
 
@@ -508,8 +626,8 @@ class OutboxDeliveryTest {
         UUID sender = UUID.randomUUID();
         UUID client = UUID.randomUUID();
         String recipient = "receiver-" + sender;
-        jdbc().sql("INSERT INTO accounts (id, kind, balance_paise) VALUES (:id, 'CUSTOMER', :balance)")
-                .param("id", sender).param("balance", OPENING_BALANCE).update();
+        jdbc().sql("INSERT INTO accounts (id, kind, balance_paise, owner_client_id) VALUES (:id, 'CUSTOMER', :balance, :client)")
+                .param("id", sender).param("balance", OPENING_BALANCE).param("client", client).update();
         String body = """
                 {"senderAccountId":"%s","recipientReference":"%s","amountPaise":%d}
                 """.formatted(sender, recipient, AMOUNT);
