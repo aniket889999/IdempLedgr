@@ -17,11 +17,10 @@ Each ledger ran 20 payments of ₹35 with every bank reply lost. The simple ledg
 
 ### How I tested it
 
-- Model-checked 10,692 distinct states in TLA+.
-- Ran 94 tests with zero failures: 70 for the ledger and 24 for the interbank module.
-- Ran 1,000 random failure runs of the interbank module. Every payment ended correctly.
-- Accepted and settled 1,000 payments in a k6 run with zero HTTP failures.
-- Repeated the hard-crash tests five times. Both cases passed every time.
+- Ran 103 tests and model-checked both payment flows in TLA+.
+- Ran 1,000 failure simulations. The banks blocked 6,610 duplicate postings with zero rule violations.
+- Cut retries from 51,839 to 868 in the same simulated three-day bank outage.
+- Rebuilt journals for 100,000 payments in a median of 995.416 ms.
 
 ```mermaid
 flowchart LR
@@ -36,7 +35,7 @@ flowchart LR
 
 ### Honest limits
 
-The bank and money are simulated.<br>
+The banks and money are simulated.<br>
 IdempLedgr is a prototype.
 
 [Demo steps](#run-the-demo) · [Architecture](docs/architecture.md) · [Evidence](docs/evidence.md) · [AI disclosure](AI_DISCLOSURE.md)
@@ -466,10 +465,15 @@ with its own checksummed journals and never touches the PostgreSQL ledger.
 
 ```sh
 ./run.sh demo          # open http://localhost:8090
-./run.sh test          # 24 tests
+./run.sh test          # 33 interbank tests
 ./run.sh chaos 1000    # random crashes, outages, and lost messages
 ./run.sh model         # TLA+ checks
+./run.sh bench         # real time with file-backed journals
 ```
+
+The switch backs off and paces requests per bank. Five file-backed benchmark
+trials measured a median of 37.506 settlements per second and a payment p95
+of 29.092 ms on an Apple M4. See the [benchmark setup and results](docs/evidence.md#interbank-retry-and-benchmark-evidence).
 
 In the demo, select **Late success** and see the late credit refused. Then turn on
 **Unsafe mode** and try it again. The payee is paid, the payer is refunded, and

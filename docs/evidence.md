@@ -248,6 +248,21 @@ The on-chain record still reads SUCCESS with the original HMAC.
 A separate run with the peer configuration missing settled locally and kept
 one pending outbox record. The `publish` command is manual in this prototype.
 
+## Final local checks
+
+All five commands exited `0` on `task-8-resume` on 26 December 2026.
+
+| Command | Result |
+| --- | --- |
+| `./mvnw test` | 103 tests, 0 failures, 0 errors, 0 skipped. The interbank module accounts for 33 tests. |
+| `./run.sh chaos 1000` | 1,000 runs completed correctly with 0 rule violations. |
+| `./run.sh model` | Model-checked 2,752,665 distinct safety states and 1,763 distinct liveness states. The unsafe variant violated `NeverPaidAndRefunded` as expected. |
+| `./check-model.sh` | Model-checked 10,692 distinct safe states. The broken variant violated `NeverPaidAndRefunded` as expected. |
+| `docker compose config --quiet` | Compose configuration validated. |
+
+The existing GitHub Actions workflow runs Maven `verify`, both model checks,
+the 1,000-run chaos command, and Compose validation.
+
 ## What this prototype does not do
 
 - It uses synthetic accounts and a simulated bank. It has no connection to a
