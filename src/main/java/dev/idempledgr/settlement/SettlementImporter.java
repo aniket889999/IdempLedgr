@@ -1,6 +1,8 @@
 package dev.idempledgr.settlement;
 
+import java.util.EnumSet;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 import dev.idempledgr.bank.BankProtocol.Outcome;
@@ -14,6 +16,9 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class SettlementImporter {
+    private static final Set<Result> CONFLICTS = EnumSet.of(Result.FINAL_ANSWER_CONFLICT,
+            Result.STORED_LINE_CONFLICT, Result.AMOUNT_MISMATCH, Result.UNKNOWN_REFERENCE);
+
     private final JdbcClient jdbc;
     private final PaymentOutcomes outcomes;
 
@@ -23,7 +28,15 @@ public class SettlementImporter {
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW, isolation = Isolation.READ_COMMITTED)
-    public Result importLine(SettlementLine line) {
+    public Result importLine(SettlementLine line, UUID uploadId) {
+        Result result = reconcile(line, uploadId);
+        if (CONFLICTS.contains(result)) {
+            recordConflict(line, result, uploadId);
+        }
+        return result;
+    }
+
+    private Result reconcile(SettlementLine line, UUID uploadId) {
         UUID reference = line.bankReference();
         // Competing imports and bank replies must agree on this payment's final state.
         Optional<Payment> match = jdbc.sql("""
@@ -49,13 +62,14 @@ public class SettlementImporter {
         }
 
         int inserted = jdbc.sql("""
-                INSERT INTO settlement_lines (bank_reference, final_answer, amount_paise)
-                VALUES (:reference, :answer, :amount)
+                INSERT INTO settlement_lines (bank_reference, final_answer, amount_paise, upload_id)
+                VALUES (:reference, :answer, :amount, :upload)
                 ON CONFLICT (bank_reference) DO NOTHING
                 """)
                 .param("reference", reference)
                 .param("answer", line.finalAnswer().name())
                 .param("amount", line.amountPaise())
+                .param("upload", uploadId)
                 .update();
         if (inserted == 0 && !existingLine(reference).equals(line)) {
             return Result.STORED_LINE_CONFLICT;
@@ -65,6 +79,31 @@ public class SettlementImporter {
             return Result.RESOLVED;
         }
         return inserted == 0 ? Result.DUPLICATE : Result.ALREADY_FINAL;
+    }
+
+    @Transactional
+    public UUID recordUpload(String uploadedBy, byte[] sha256) {
+        UUID id = UUID.randomUUID();
+        jdbc.sql("INSERT INTO settlement_uploads (id, uploaded_by, file_sha256) VALUES (:id, :by, :hash)")
+                .param("id", id).param("by", uploadedBy).param("hash", sha256).update();
+        return id;
+    }
+
+    // Replaying the same file keeps one conflict, attributed to its first upload.
+    private void recordConflict(SettlementLine line, Result reason, UUID uploadId) {
+        jdbc.sql("""
+                INSERT INTO settlement_conflicts (bank_reference, reason, bank_answer, bank_amount_paise,
+                                                  ledger_state, source, upload_id)
+                VALUES (:reference, :reason, :answer, :amount,
+                        (SELECT state FROM payments WHERE id = :reference), 'SETTLEMENT_FILE', :upload)
+                ON CONFLICT DO NOTHING
+                """)
+                .param("reference", line.bankReference())
+                .param("reason", reason.name())
+                .param("answer", line.finalAnswer().name())
+                .param("amount", line.amountPaise())
+                .param("upload", uploadId)
+                .update();
     }
 
     private SettlementLine existingLine(UUID reference) {

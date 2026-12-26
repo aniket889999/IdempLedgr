@@ -63,6 +63,7 @@ public class OutboxStore {
         UUID reference = claim.credit().bankReference();
         outcomes.recordReply(reference, attempt.rawReply());
         if (completed == 0) {
+            outcomes.recordDisagreement(reference, attempt.outcome());
             return false;
         }
 

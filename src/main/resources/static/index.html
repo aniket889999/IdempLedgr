@@ -83,6 +83,7 @@
     .deadline { color: var(--muted); }
     .deadline.review { color: var(--red); font-weight: 700; }
     #rule-issues { padding: 9px 18px 0; color: var(--red); font-size: 13px; }
+    .review-panel { margin-top: 18px; }
     .empty { padding: 25px 14px; color: var(--muted); text-align: left; }
     @media (max-width: 850px) { .grid { grid-template-columns: 1fr; } }
     @media (max-width: 620px) {
@@ -154,15 +155,26 @@
         </div>
       </section>
     </div>
+    <section id="review-panel" class="panel review-panel" aria-labelledby="review-title" hidden>
+      <div class="panel-header"><h2 id="review-title">Needs review</h2></div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">Payment</th><th scope="col">Reason</th><th scope="col">Evidence</th></tr></thead>
+          <tbody id="review-items"></tbody>
+        </table>
+      </div>
+    </section>
   </main>
   <script>
     const byId = id => document.getElementById(id);
     const text = (id, value) => { byId(id).textContent = value; };
     const rupees = new Intl.NumberFormat("en-IN");
-    const clientId = crypto.randomUUID();
+    const unansweredKey = "idempledgr.unanswered-payment";
+    let clientId;
     const bankPath = "/demo/bank-link";
     let accounts = [];
     let lastPayment;
+    let unanswered = false;
     let linkEnabled;
     let loading = false;
     let paying = false;
@@ -185,7 +197,11 @@
     async function api(path, options) {
       const response = await fetch(path, options);
       const body = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(body.detail || "Request failed (" + response.status + ")");
+      if (!response.ok) {
+        const error = new Error(body.detail || "Request failed (" + response.status + ")");
+        error.status = response.status;
+        throw error;
+      }
       return { status: response.status, body };
     }
 
@@ -196,8 +212,8 @@
     }
 
     function syncButtons() {
-      byId("pay").disabled = paying || runningBatch || accounts.length === 0;
-      byId("retry").disabled = paying || runningBatch || !lastPayment;
+      byId("pay").disabled = unanswered || paying || runningBatch || accounts.length === 0;
+      byId("retry").disabled = paying || runningBatch || !lastPayment || !clientId;
       byId("burst").disabled = runningBatch || paying || accounts.length === 0;
       byId("bank-toggle").disabled = changingLink || linkEnabled === undefined;
     }
@@ -246,7 +262,49 @@
       }
     }
 
+    function renderReview(review) {
+      const items = [
+        ...review.conflicts.map(item => [item.bankReference, item.reason, "Bank says " + item.bankAnswer +
+          (item.bankAmountPaise ? " " + money(item.bankAmountPaise) : "") + ", ledger says " +
+          (item.ledgerState || "no such payment") + (item.uploadedBy ? ". Uploaded by " + item.uploadedBy : "")]),
+        ...review.overduePayments.map(item => [item.paymentId, item.reason, money(item.amountPaise) +
+          " held for " + duration(item.unknownSeconds) + " after " + item.checks + " checks"])
+      ];
+      byId("review-panel").hidden = items.length === 0;
+      byId("review-items").replaceChildren();
+      for (const [reference, reason, detail] of items) {
+        const row = byId("review-items").insertRow();
+        const id = row.insertCell();
+        id.className = "identifier";
+        id.textContent = reference.slice(0, 8);
+        id.title = reference;
+        row.insertCell().textContent = reason.replaceAll("_", " ").toLowerCase();
+        row.insertCell().textContent = detail;
+      }
+    }
+
+    // A payment without an answer may have been accepted. Keep its key, even
+    // across a page reload, until the ledger gives a definite result.
+    function setUnanswered(value) {
+      unanswered = value;
+      if (value) {
+        localStorage.setItem(unansweredKey, JSON.stringify({ ...lastPayment, amount: lastPayment.amount.toString() }));
+      } else {
+        localStorage.removeItem(unansweredKey);
+      }
+    }
+
+    function restoreUnanswered() {
+      const saved = localStorage.getItem(unansweredKey);
+      if (!saved) return;
+      const payment = JSON.parse(saved);
+      lastPayment = { ...payment, amount: BigInt(payment.amount) };
+      unanswered = true;
+      text("payment-feedback", "The last payment has no answer yet. Use Retry same key to finish it safely.");
+    }
+
     function renderLedger(state) {
+      clientId = state.clientId;
       accounts = state.accounts;
       const selector = byId("sender");
       const selected = selector.value;
@@ -268,6 +326,7 @@
       text("oldest", state.unknownPayments ? duration(state.oldestUnknownSeconds) : "—");
       text("review", state.reviewRequiredPayments);
       renderPayments(state.payments);
+      renderReview(state.review);
       syncButtons();
     }
 
@@ -312,11 +371,19 @@
       feedback.classList.remove("error");
       try {
         const payment = lastPayment;
+        setUnanswered(true);
         const result = await paymentRequest(payment.sender, payment.amount, payment.key);
+        setUnanswered(false);
         feedback.textContent = (result.status === 201 ? "Accepted " : "Same payment ") + result.body.id.slice(0, 8);
       } catch (error) {
         feedback.classList.add("error");
-        feedback.textContent = error.message;
+        // Only a 4xx says for certain that this request created no new payment.
+        if (error.status >= 400 && error.status < 500) {
+          setUnanswered(false);
+          feedback.textContent = error.message;
+        } else {
+          feedback.textContent = "No answer from the ledger. Use Retry same key, which cannot debit twice.";
+        }
       } finally {
         paying = false;
         syncButtons();
@@ -326,7 +393,7 @@
 
     byId("pay-form").addEventListener("submit", event => {
       event.preventDefault();
-      if (paying || runningBatch) return;
+      if (paying || runningBatch || unanswered) return;
       const amount = BigInt(byId("amount").value);
       if (amount < 1n || amount > 9223372036854775807n) {
         text("payment-feedback", "Enter a positive whole amount that fits in 64 bits.");
@@ -380,6 +447,7 @@
       void refresh();
     });
 
+    restoreUnanswered();
     void refresh();
     setInterval(refresh, 1500);
   </script>

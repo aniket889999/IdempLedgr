@@ -19,10 +19,10 @@ public class UnknownPaymentResolver {
         this.bank = bank;
     }
 
-    public void resolveNext() {
+    public boolean resolveNext() {
         Optional<Check> due = store.claimNext();
         if (due.isEmpty()) {
-            return;
+            return false;
         }
 
         Check check = due.get();
@@ -32,9 +32,11 @@ public class UnknownPaymentResolver {
                     ? List.of(status, bank.sendCredit(check.credit()))
                     : List.of(status);
             store.complete(check, replies);
+            return true;
         } catch (InterruptedException interrupted) {
             // After the claim expires, another resolver can check the same reference.
             Thread.currentThread().interrupt();
+            return false;
         }
     }
 }

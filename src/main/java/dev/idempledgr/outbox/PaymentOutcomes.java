@@ -34,7 +34,9 @@ public class PaymentOutcomes {
             postings.settle(paymentId);
         } else if (outcome == Outcome.DECLINED && finish(paymentId, "REFUNDED", outcome)) {
             postings.refund(paymentId);
-        } else if (outcome == null || outcome == Outcome.NOT_FOUND) {
+        } else if (outcome == Outcome.CREDITED || outcome == Outcome.DECLINED) {
+            recordDisagreement(paymentId, outcome);
+        } else {
             jdbc.sql("""
                     UPDATE payments
                     SET state = 'UNKNOWN', unknown_since = CURRENT_TIMESTAMP,
@@ -44,6 +46,23 @@ public class PaymentOutcomes {
                     .param("id", paymentId)
                     .update();
         }
+    }
+
+    /** Keeps a late final reply that contradicts the ledger. The payment and its postings stay as they are. */
+    public void recordDisagreement(UUID paymentId, Outcome outcome) {
+        if (outcome != Outcome.CREDITED && outcome != Outcome.DECLINED) {
+            return;
+        }
+        jdbc.sql("""
+                INSERT INTO settlement_conflicts (bank_reference, reason, bank_answer, ledger_state, source)
+                SELECT id, 'FINAL_ANSWER_CONFLICT', :answer, state, 'BANK_REPLY'
+                FROM payments
+                WHERE id = :id AND final_bank_answer IS NOT NULL AND final_bank_answer <> :answer
+                ON CONFLICT DO NOTHING
+                """)
+                .param("id", paymentId)
+                .param("answer", outcome.name())
+                .update();
     }
 
     private boolean finish(UUID paymentId, String state, Outcome outcome) {

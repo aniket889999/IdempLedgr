@@ -7,6 +7,8 @@ import java.util.stream.IntStream;
 
 import dev.idempledgr.ledger.LedgerDiagnostics;
 import dev.idempledgr.ledger.LedgerDiagnostics.Snapshot;
+import dev.idempledgr.review.ReviewQueue;
+import dev.idempledgr.review.ReviewQueue.Review;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -19,15 +21,18 @@ import org.springframework.transaction.annotation.Transactional;
 @ConditionalOnProperty(name = "idempledgr.demo.enabled", havingValue = "true")
 public class DemoData implements ApplicationRunner {
     private static final long DEMO_OPENING_BALANCE = 1_000_000L;
+    private static final UUID DEMO_CLIENT = new UUID(0L, 0x701L);
     private static final List<UUID> DEMO_IDS = IntStream.rangeClosed(1, 10)
             .mapToObj(number -> new UUID(0L, 100L + number)).toList();
 
     private final JdbcClient jdbc;
     private final LedgerDiagnostics diagnostics;
+    private final ReviewQueue review;
 
-    public DemoData(JdbcClient jdbc, LedgerDiagnostics diagnostics) {
+    public DemoData(JdbcClient jdbc, LedgerDiagnostics diagnostics, ReviewQueue review) {
         this.jdbc = jdbc;
         this.diagnostics = diagnostics;
+        this.review = review;
     }
 
     @Override
@@ -35,10 +40,12 @@ public class DemoData implements ApplicationRunner {
     public void run(ApplicationArguments args) {
         for (UUID id : DEMO_IDS) {
             jdbc.sql("""
-                    INSERT INTO accounts (id, kind, balance_paise) VALUES (:id, 'CUSTOMER', :amount)
-                    ON CONFLICT (id) DO NOTHING
+                    INSERT INTO accounts (id, kind, balance_paise, owner_client_id)
+                    VALUES (:id, 'CUSTOMER', :amount, :client)
+                    ON CONFLICT (id) DO UPDATE SET owner_client_id = EXCLUDED.owner_client_id
                     """)
-                    .param("id", id).param("amount", DEMO_OPENING_BALANCE).update();
+                    .param("id", id).param("amount", DEMO_OPENING_BALANCE)
+                    .param("client", DEMO_CLIENT).update();
         }
     }
 
@@ -62,14 +69,14 @@ public class DemoData implements ApplicationRunner {
                         row.getObject("sender_account_id", UUID.class), row.getString("amount_paise"),
                         row.getString("state"), row.getObject("deadline_at", OffsetDateTime.class)))
                 .list();
-        return new State(accounts, payments, diagnostics.snapshot(), diagnostics.unknownPayments(),
-                diagnostics.oldestUnknownSeconds(), diagnostics.reviewRequiredPayments());
+        return new State(DEMO_CLIENT, accounts, payments, diagnostics.snapshot(), diagnostics.unknownPayments(),
+                diagnostics.oldestUnknownSeconds(), diagnostics.reviewRequiredPayments(), review.read());
     }
 
     record Account(UUID id, String label, String balancePaise) {}
 
     record Payment(UUID id, UUID senderAccountId, String amountPaise, String state, OffsetDateTime deadlineAt) {}
 
-    record State(List<Account> accounts, List<Payment> payments, Snapshot ledger, long unknownPayments,
-                 long oldestUnknownSeconds, long reviewRequiredPayments) {}
+    record State(UUID clientId, List<Account> accounts, List<Payment> payments, Snapshot ledger, long unknownPayments,
+                 long oldestUnknownSeconds, long reviewRequiredPayments, Review review) {}
 }

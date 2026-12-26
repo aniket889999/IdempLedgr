@@ -28,6 +28,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 })
 @Testcontainers
 class DemoObservabilityTest {
+    private static final UUID CLIENT = new UUID(0L, 0x701L);
     private static final UUID SENDER = new UUID(0L, 101L);
     private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
 
@@ -67,7 +68,6 @@ class DemoObservabilityTest {
 
         HttpResponse<String> accepted = send(request("/payments")
                 .header("Content-Type", "application/json")
-                .header("X-Client-Id", UUID.randomUUID().toString())
                 .header("Idempotency-Key", "metrics-test")
                 .POST(HttpRequest.BodyPublishers.ofString("""
                         {"senderAccountId":"%s","recipientReference":"demo-test","amountPaise":3500}
@@ -122,7 +122,8 @@ class DemoObservabilityTest {
     }
 
     private HttpRequest.Builder request(String path) {
-        return HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path)).timeout(Duration.ofSeconds(5));
+        return HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path)).timeout(Duration.ofSeconds(5))
+                .setHeader("X-Client-Id", CLIENT.toString());
     }
 
     private HttpResponse<String> send(HttpRequest.Builder request) throws Exception {
