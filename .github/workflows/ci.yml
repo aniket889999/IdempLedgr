@@ -19,8 +19,12 @@ jobs:
           java-version: '25'
           cache: maven
       - name: Check the TLA+ models
-        run: ./check-model.sh
+        run: |
+          ./check-model.sh
+          ./run.sh model
       - name: Run JVM and PostgreSQL integration tests
         run: ./mvnw -B -ntp verify
+      - name: Run 1,000 random interbank failures
+        run: ./run.sh chaos 1000
       - name: Validate Docker Compose
         run: docker compose config --quiet

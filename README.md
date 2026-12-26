@@ -18,7 +18,8 @@ Each ledger ran 20 payments of ₹35 with every bank reply lost. The simple ledg
 ### How I tested it
 
 - Model-checked 10,692 distinct states in TLA+.
-- Ran 70 tests with zero failures.
+- Ran 94 tests with zero failures: 70 for the ledger and 24 for the interbank module.
+- Ran 1,000 random failure runs of the interbank module. Every payment ended correctly.
 - Accepted and settled 1,000 payments in a k6 run with zero HTTP failures.
 - Repeated the hard-crash tests five times. Both cases passed every time.
 
@@ -456,6 +457,57 @@ POST p95 and settlement times. Settlement time comes from the payment and its
 
 See [test and model evidence](docs/evidence.md) for measured results and the
 [original load run](load/results.md) for its earlier benchmark setup.
+
+## Interbank module
+
+The main app is one ledger talking to one bank. This separate module simulates
+the payer’s bank, the payee’s bank, and a switch between them. It uses plain Java
+with its own checksummed journals and never touches the PostgreSQL ledger.
+
+```sh
+./run.sh demo          # open http://localhost:8090
+./run.sh test          # 24 tests
+./run.sh chaos 1000    # random crashes, outages, and lost messages
+./run.sh model         # TLA+ checks
+```
+
+In the demo, select **Late success** and see the late credit refused. Then turn on
+**Unsafe mode** and try it again. The payee is paid, the payer is refunded, and
+₹500 appears from nowhere.
+
+When the payee’s bank is silent, the switch asks it to void the payment. The bank
+answers that it already paid, or stores a permanent void and refuses any later
+credit. If the bank cannot be reached, the payment stays unknown and is not refunded.
+
+| | Main ledger | Interbank module |
+| --- | --- | --- |
+| The bank has no record of the payment | Sends the same payment again | Voids it for good |
+| What permits a refund | A final `DECLINED` from the bank | A rejection or a confirmed void. Also a debit confirmed too late, before any credit was sent. |
+| A timeout | Never refunds | Never refunds |
+
+A late refund adds ₹100 a day after the deadline in RBI’s circular of 20 September
+2019: T+1 for transfers and T+5 for merchant payments, by calendar date in IST.
+
+**Limits**
+
+- The banks, network, and money are simulated. The void request is this project’s
+  own design and not a documented NPCI API.
+- The model covers up to two payments. The Java code is tested against the same
+  rules and is not derived from the model.
+- “Every payment finishes” assumes that banks and the network come back.
+- Chaos runs lose 20% of messages on purpose, so about 60% of payments fail with no
+  money taken. That is not a real failure rate.
+- A simulated crash clears memory inside one process. Only the main ledger is tested
+  by killing a real process.
+- The payer’s bank books the compensation. Late credits earn none.
+
+| File | Job |
+| --- | --- |
+| [`InterbankPayment.tla`](spec/InterbankPayment.tla) | The model |
+| [`PaymentSwitch.java`](src/main/java/dev/idempledgr/interbank/PaymentSwitch.java) | Payment states, timeouts, and recovery |
+| [`Bank.java`](src/main/java/dev/idempledgr/interbank/Bank.java) | Double-entry books, stored answers, and voids |
+| [`Audit.java`](src/main/java/dev/idempledgr/interbank/Audit.java) | Compares all the books |
+| [`Chaos.java`](src/main/java/dev/idempledgr/interbank/Chaos.java) | Random failure runs |
 
 ## AI disclosure
 
