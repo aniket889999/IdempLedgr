@@ -36,6 +36,19 @@ public class PaymentService {
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Submission submit(UUID clientId, String key, Draft draft) {
+        // Check ownership first so a reused key cannot reveal more than a fresh one.
+        boolean ownsSender = jdbc.sql("""
+                SELECT EXISTS (SELECT 1 FROM accounts
+                               WHERE id = :sender AND kind = 'CUSTOMER' AND owner_client_id = :client)
+                """)
+                .param("sender", draft.senderAccountId())
+                .param("client", clientId)
+                .query(Boolean.class)
+                .single();
+        if (!ownsSender) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Sender account not found");
+        }
+
         byte[] requestHash = hash(draft);
         Optional<Payment> created = jdbc.sql("""
                 INSERT INTO payments (id, client_id, idempotency_key, request_hash, sender_account_id,
