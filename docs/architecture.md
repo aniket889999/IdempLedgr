@@ -37,7 +37,7 @@ the web interfaces on localhost and keeps PostgreSQL on the Compose network.
 
 1. A secret bearer token identifies the client, and the client must match the
    sender account’s `owner_client_id`. PostgreSQL stores only the token’s
-   SHA-256. The same check protects account statements. Other
+   SHA-256 and expiry. The same check protects account statements. Other
    clients receive `404`. The API scopes an idempotency key to the client. A
    retry with the same body gets the saved payment ID. Reusing the key with a
    different body returns `422`. The browser keeps an unanswered submission's
@@ -58,24 +58,27 @@ the web interfaces on localhost and keeps PostgreSQL on the Compose network.
    transaction. A `DECLINED` row waits for a second operator. The importer
    records contradictory rows as evidence.
 
-The outbox runs 16 virtual workers and the resolver runs eight.
+The outbox runs 16 virtual workers and the resolver runs eight. When 5,000
+payments wait for the outbox, the API answers new ones with `503` until the queue
+shrinks. It checks the queue four times a second, so a burst can pass the limit
+slightly.
 `FOR UPDATE SKIP LOCKED` lets them claim different rows. Claim leases let work
 resume after a process stops, and the claim checks protect against stale results.
 
 ## Operator review and conflicts
 
-`GET /review` requires a named operator token. It shows overdue `UNKNOWN`
+Each named operator has a token and a set of roles: `REVIEW`, `UPLOAD`,
+`APPROVE`, and `CLIENTS`. `GET /review` needs `REVIEW`. It shows overdue `UNKNOWN`
 payments, recent bank replies, declines waiting for approval, and open rows from
 `settlement_conflicts`. The demo also shows that evidence under **Needs review**.
 
 A `DECLINED` file row never refunds by itself. A different operator must approve
 it, and PostgreSQL also rejects a row approved by its own uploader. The ledger
-asks the bank again first. A live `CREDITED` settles the payment, and
-`NOT_FOUND` keeps the money held. Only when the bank gives no reply does the
-ledger rely on the two operators alone.
+asks the bank again first and refunds only on a live `DECLINED`. A live
+`CREDITED` settles the payment. Silence and `NOT_FOUND` keep the money held.
 
-If they were wrong, a later bank reply or file records the disagreement without
-moving money again. `BankAnswerConflict` counts references with an open
+If the bank contradicts its own answer later, the ledger records the
+disagreement without moving money again. `BankAnswerConflict` counts references with an open
 final-answer or stored-line conflict and makes `/invariants` unhealthy. An
 operator closes a conflict with a note, which is kept with their name.
 

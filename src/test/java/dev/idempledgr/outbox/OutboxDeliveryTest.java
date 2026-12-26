@@ -47,6 +47,7 @@ class OutboxDeliveryTest {
     private static final long AMOUNT = 3_500L;
     private static final String OPERATOR_TOKEN = "test-token";
     private static final String REVIEWER_TOKEN = "reviewer-token";
+    private static final String BOTH_TOKEN = "both-token";
     private static final Duration FAULT_DELAY = Duration.ofSeconds(2);
     private static final Duration WAIT_FOR_RECOVERY = Duration.ofSeconds(10);
     private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
@@ -335,11 +336,15 @@ class OutboxDeliveryTest {
         assertThat(bankOutcome(payment)).isEqualTo("DECLINED");
         String file = bankSettlementFor(payment);
 
-        assertThat(importSettlement(file).path("awaitingApproval").intValue()).isEqualTo(1);
+        // This operator has both roles and still cannot approve their own file.
+        assertThat(settlementReport(send(importRequest(file).setHeader("X-Operator-Token", BOTH_TOKEN)))
+                .path("awaitingApproval").intValue()).isEqualTo(1);
         assertThat(importSettlement(file).path("awaitingApproval").intValue()).isEqualTo(1);
         assertUnknownWithMoneyHeld(payment);
         assertThat(approveDecline(payment, "wrong").statusCode()).isEqualTo(401);
-        assertThat(approveDecline(payment, OPERATOR_TOKEN).statusCode()).isEqualTo(403);
+        assertThat(approveDecline(payment, OPERATOR_TOKEN).body()).contains("needs the APPROVE role");
+        assertThat(approveDecline(payment, BOTH_TOKEN).body()).contains("A different operator must approve");
+        assertThat(send(importRequest(file).setHeader("X-Operator-Token", REVIEWER_TOKEN)).statusCode()).isEqualTo(403);
         assertUnknownWithMoneyHeld(payment);
 
         HttpResponse<String> approved = approveDecline(payment, REVIEWER_TOKEN);
@@ -463,14 +468,18 @@ class OutboxDeliveryTest {
     }
 
     @Test
-    void approvalIsRefusedWhenTheBankHasNoRecordOfTheDecline() throws Exception {
+    void approvalIsRefusedUnlessTheBankConfirmsTheDecline() throws Exception {
         SubmittedPayment payment = unresolvedPayment("SILENT_BEFORE_CREDIT", FAULT_DELAY);
         importSettlement(declineFile(payment));
 
         assertThat(approveDecline(payment, REVIEWER_TOKEN).statusCode()).isEqualTo(409);
+        // Silence is not a confirmation either, even after two people agreed.
+        bank.close();
+        assertThat(approveDecline(payment, REVIEWER_TOKEN).statusCode()).isEqualTo(409);
 
         assertUnknownWithMoneyHeld(payment);
         assertThat(settlementLines(payment.id())).isZero();
+        assertThat(waitingDeclines(payment)).hasSize(1);
     }
 
     @Test
@@ -539,7 +548,7 @@ class OutboxDeliveryTest {
     }
 
     @Test
-    void creditAfterADeclineApprovedDuringABankOutageIsRecordedAndCanBeClosed() throws Exception {
+    void creditAfterAWrongBankDeclineIsRecordedAndCanBeClosed() throws Exception {
         SubmittedPayment payment = unresolvedPayment("DROP_REPLY_AFTER_CREDIT", FAULT_DELAY);
         assertBankCreditedOnce(payment);
         ResolutionStore store = ledger.getBean(ResolutionStore.class);
@@ -547,16 +556,14 @@ class OutboxDeliveryTest {
         Check inFlight = store.claimNext().orElseThrow();
         long violationsBefore = bankConflicts();
         String genuine = bankSettlementFor(payment);
-        importSettlement(declineFile(payment));
-        // Two people can still be wrong while the bank cannot be reached.
-        bank.close();
-        HttpResponse<String> approved = approveDecline(payment, REVIEWER_TOKEN);
-        assertThat(approved.statusCode()).as(approved.body()).isEqualTo(200);
-        assertThat(json().readTree(approved.body()).path("result").stringValue()).isEqualTo("REFUNDED_WITHOUT_BANK_REPLY");
+        // Only the bank itself can still cause this: it answers DECLINED, then CREDITED.
+        makeResolutionDue(payment);
+        Check wrongAnswer = store.claimNext().orElseThrow();
+        assertThat(store.complete(wrongAnswer, List.of(new BankClient.Attempt(Outcome.DECLINED, "wrong")))).isTrue();
         assertThat(state(payment)).isEqualTo("REFUNDED");
         assertThat(bankConflicts()).isEqualTo(violationsBefore);
 
-        // The resolver had already asked the bank when the wrong file was applied.
+        // An earlier check brings the contradicting answer late.
         assertThat(store.complete(inFlight, List.of(new BankClient.Attempt(Outcome.CREDITED, "late")))).isFalse();
         assertThat(bankConflicts()).isEqualTo(violationsBefore + 1);
         assertThat(importSettlement(genuine).path("rejected").intValue()).isEqualTo(1);
@@ -742,6 +749,10 @@ class OutboxDeliveryTest {
                 "--idempledgr.bank.timeout=800ms",
                 "--idempledgr.operators.test-operator=" + OPERATOR_TOKEN,
                 "--idempledgr.operators.test-reviewer=" + REVIEWER_TOKEN,
+                "--idempledgr.operators.test-both=" + BOTH_TOKEN,
+                "--idempledgr.roles.test-operator=REVIEW,UPLOAD",
+                "--idempledgr.roles.test-reviewer=REVIEW,APPROVE",
+                "--idempledgr.roles.test-both=UPLOAD,APPROVE",
                 "--idempledgr.bank.base-url=" + url(bank, ""));
     }
 

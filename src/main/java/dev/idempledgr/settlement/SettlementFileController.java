@@ -15,6 +15,7 @@ import dev.idempledgr.bank.BankProtocol;
 import dev.idempledgr.bank.BankProtocol.Outcome;
 import dev.idempledgr.bank.BankProtocol.SettlementLine;
 import dev.idempledgr.operator.Operators;
+import dev.idempledgr.operator.Operators.Role;
 import dev.idempledgr.settlement.SettlementImporter.Result;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpStatus;
@@ -41,7 +42,7 @@ class SettlementFileController {
     @PostMapping(value = "/settlement-files", consumes = "text/csv")
     ImportReport importFile(@RequestHeader(name = Operators.HEADER, required = false) String token,
                             HttpServletRequest request) throws IOException {
-        String operator = operators.require(token);
+        String operator = operators.require(token, Role.UPLOAD);
         byte[] bytes = request.getInputStream().readNBytes(MAX_FILE_BYTES + 1);
         if (bytes.length > MAX_FILE_BYTES) {
             throw new ResponseStatusException(HttpStatus.CONTENT_TOO_LARGE, "Settlement CSV must be at most 1 MiB");
@@ -72,7 +73,7 @@ class SettlementFileController {
     @PostMapping("/settlement-declines/{reference}/approval")
     DeclineApprovals.Decision approveDecline(@RequestHeader(name = Operators.HEADER, required = false) String token,
                                              @PathVariable UUID reference) {
-        return declines.approve(reference, operators.require(token));
+        return declines.approve(reference, operators.require(token, Role.APPROVE));
     }
 
     private List<NumberedLine> parse(byte[] bytes) {

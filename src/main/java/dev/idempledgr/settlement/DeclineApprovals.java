@@ -15,7 +15,8 @@ import org.springframework.web.server.ResponseStatusException;
 
 /**
  * A DECLINED line in a file never refunds by itself. A second operator must approve it, and the
- * ledger asks the bank again first. Any bank reply other than DECLINED stops the refund.
+ * ledger refunds only when the bank itself confirms DECLINED at that moment. Without that
+ * confirmation the money stays held, whatever the file and the operators say.
  */
 @Service
 public class DeclineApprovals {
@@ -55,9 +56,8 @@ public class DeclineApprovals {
             outcomes.apply(reference, Outcome.CREDITED);
             return new Decision(reference, Result.BANK_SAYS_CREDITED);
         }
-        boolean bankSilent = reply.rawReply() == null;
-        if (reply.outcome() != Outcome.DECLINED && !bankSilent) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "The bank does not confirm this decline. The money stays held.");
+        if (reply.outcome() != Outcome.DECLINED) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "The bank did not confirm this decline. The money stays held.");
         }
         outcomes.recordReply(reference, reply.rawReply());
         int approved = jdbc.sql("""
@@ -75,7 +75,7 @@ public class DeclineApprovals {
                 """)
                 .param("id", reference).update();
         outcomes.apply(reference, Outcome.DECLINED);
-        return new Decision(reference, bankSilent ? Result.REFUNDED_WITHOUT_BANK_REPLY : Result.REFUNDED);
+        return new Decision(reference, Result.REFUNDED);
     }
 
     private void checkApprover(UUID reference, String operator) {
@@ -89,7 +89,7 @@ public class DeclineApprovals {
         }
     }
 
-    enum Result { REFUNDED, REFUNDED_WITHOUT_BANK_REPLY, BANK_SAYS_CREDITED }
+    enum Result { REFUNDED, BANK_SAYS_CREDITED }
 
     record Decision(UUID bankReference, Result result) {}
 }

@@ -1,8 +1,8 @@
 # IdempLedgr
 
 IdempLedgr is a UPI-style payment ledger. A refund requires a final `DECLINED`
-answer from the bank, or a `DECLINED` settlement row that two operators agree
-on. A timeout or `NOT_FOUND` keeps the money in transit.
+answer from the bank itself. A settlement file cannot refund on its own. A
+timeout or `NOT_FOUND` keeps the money in transit.
 
 ## Run the demo
 
@@ -137,8 +137,9 @@ original submitting client. Compose gives the demo client the synthetic token
 `idempledgr-local-client`. Set `IDEMPLEDGR_CLIENT_TOKEN` to change it.
 
 An operator issues a random token for any other client. The response shows it
-once, and PostgreSQL keeps only its SHA-256. `DELETE` on the same path revokes
-all of that client’s tokens.
+once with its expiry time, and PostgreSQL keeps only its SHA-256. Tokens expire
+after 90 days. Set `idempledgr.client-token-lifetime` to change that. `DELETE` on
+the same path revokes all of that client’s tokens.
 
 ```sh
 curl -fsS -X POST -H 'X-Operator-Token: idempledgr-local-operator' \
@@ -150,12 +151,13 @@ curl -fsS -X POST -H 'X-Operator-Token: idempledgr-local-operator' \
 | `POST /payments` with a new `Idempotency-Key` and sufficient funds | `201` with a `PENDING` payment and its `Location` |
 | Same client, key, and valid body again | `200` with the original payment ID and current state |
 | Same client and key with a different valid body | `422` |
-| Missing, wrong, or revoked token | `401` |
+| Missing, wrong, expired, or revoked token | `401` |
 | New payment from a caller who does not own the sender account | `404` |
 | Insufficient funds | `422`; the key is available for a later request |
 | `GET /payments/{id}` as the original client | `200` with the payment, deadline, review flag, and posting history |
 | `GET /payments/{id}` as another client | `404` |
 | Database unavailable | `503` with `Retry-After`, after about 2 seconds. Retry with the same key. |
+| 5,000 or more payments wait to be sent to the bank | `503` with `Retry-After` for new payments. Retries of accepted ones still work. |
 
 The API checks account ownership before it looks at the idempotency key. Reusing
 one of the caller’s existing keys with an unowned sender also returns `404` and
@@ -217,11 +219,22 @@ java -jar target/idemp-ledgr-0.1.0-SNAPSHOT-bank-simulator.jar
 
 In the ledger terminal, set the datasource and two named operator tokens before
 starting the jar. Use `IDEMPLEDGR_OPERATORS_<NAME>` for each operator, with a
-different token each. This example uses the same synthetic tokens as Compose.
+different token each, and give each one roles with `IDEMPLEDGR_ROLES_<NAME>`. An
+operator without the needed role gets `403`. This example uses the same synthetic
+tokens and roles as Compose.
+
+| Role | Allows |
+| --- | --- |
+| `REVIEW` | Read the review queue |
+| `UPLOAD` | Upload settlement files |
+| `APPROVE` | Approve declines and close conflicts |
+| `CLIENTS` | Issue and revoke client tokens |
 
 ```sh
 export IDEMPLEDGR_OPERATORS_DEMO=idempledgr-local-operator
 export IDEMPLEDGR_OPERATORS_REVIEWER=idempledgr-local-reviewer
+export IDEMPLEDGR_ROLES_DEMO=REVIEW,UPLOAD,CLIENTS
+export IDEMPLEDGR_ROLES_REVIEWER=REVIEW,APPROVE
 java -jar target/idemp-ledgr-0.1.0-SNAPSHOT.jar
 ```
 
@@ -304,8 +317,8 @@ are saved in `settlement_conflicts`. Uploads record the operator who sent them.
 A payment missing from the file keeps its current state.
 
 A wrong `DECLINED` row could refund a payment that the bank credited. A second
-operator must therefore approve each one. The operator who uploaded the file
-gets `403`.
+operator with the `APPROVE` role must therefore approve each one. The operator
+who uploaded the file gets `403`, whatever their roles.
 
 ```sh
 curl --fail-with-body -X POST -H 'X-Operator-Token: idempledgr-local-reviewer' \
@@ -318,15 +331,14 @@ The ledger asks the bank again before it acts on the approval.
 | --- | --- |
 | `DECLINED` | Refund the sender. |
 | `CREDITED` | Settle the payment as `PAID`. There is no refund. |
-| `NOT_FOUND` or an unreadable reply | `409`. The money stays held. |
-| No reply | Refund, because two people confirmed the bank’s file. |
+| No reply, `NOT_FOUND`, or an unreadable reply | `409`. The money stays held. Try again when the bank answers. |
 
-In the last case both people can still be wrong. If a contradicting answer
-arrives later, `BankAnswerConflict` marks `/invariants` unhealthy. An operator
-closes a conflict with a note after handling it. Closing never moves money.
+Only a bank that answers `DECLINED` and later `CREDITED` can still cause a wrong
+refund. `BankAnswerConflict` then marks `/invariants` unhealthy. An operator with
+the `APPROVE` role closes a conflict with a note after handling it. Closing never moves money.
 
 ```sh
-curl --fail-with-body -X POST -H 'X-Operator-Token: idempledgr-local-operator' \
+curl --fail-with-body -X POST -H 'X-Operator-Token: idempledgr-local-reviewer' \
   -H 'Content-Type: application/json' -d '{"note":"Recovered from the sender"}' \
   http://127.0.0.1:8080/review/conflicts/<id>/resolution
 ```
