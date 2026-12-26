@@ -171,6 +171,27 @@ It verifies the reconstructed payment count and bank books after each timed
 interval. A separate probe times `force(false)` after writing a 128-byte
 record, with 100 warm-up calls and 1,000 timed calls in each trial.
 
+Measured on 26 December 2026 with an Apple M4, 10 cores, 16 GiB RAM,
+macOS 27.2.1, Oracle JDK 25.0.1+8-LTS-27, and an internal APFS solid-state disk.
+Each median and range summarizes five trials on this machine.
+
+| Real-time measurement | Median | Range |
+| --- | ---: | ---: |
+| Settled payments per second | 37.506 | 34.965–37.631 |
+| Payment p50 | 26.996 ms | 26.958–27.963 ms |
+| Payment p95 | 29.092 ms | 28.082–35.013 ms |
+| Payment p99 | 34.969 ms | 32.813–40.961 ms |
+| Open and rebuild journals for 100,000 payments | 995.416 ms | 918.303–2,126.881 ms |
+| Mean time for one `force(false)` after an append | 3.770 ms | 3.212–3.824 ms |
+
+`./run.sh chaos 1000` used seeds 1–1,000 and accepted 30,675 simulated payments.
+It ran 3,097 crash injections and 2,903 network outage injections. The
+network counted 15,574,002 lost packets and injected 2,169,360 duplicate
+packets. The banks blocked 6,610 repeated debit, credit, or refund postings.
+All runs finished with zero rule violations. The network counts include
+packets dropped during simulated outages and node crashes, and are separate
+from the count of duplicate money movements the banks blocked.
+
 **Group commit proposal.** Collect a bounded batch of journal records and call
 one disk sync for the batch. Keep the new state and replies private until that
 sync completes, then publish the effects in journal order. A failed sync must
