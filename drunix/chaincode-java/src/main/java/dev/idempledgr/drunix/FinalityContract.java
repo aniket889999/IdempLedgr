@@ -7,6 +7,7 @@ import org.hyperledger.fabric.contract.annotation.Contract;
 import org.hyperledger.fabric.contract.annotation.Default;
 import org.hyperledger.fabric.contract.annotation.Transaction;
 import org.hyperledger.fabric.shim.ChaincodeException;
+import org.json.JSONObject;
 
 @Contract(name = "Finality")
 @Default
@@ -21,10 +22,13 @@ public final class FinalityContract implements ContractInterface {
         }
         String saved = context.getStub().getStringState(recordId);
         if (!saved.isEmpty()) {
-            if (!saved.startsWith(result + "\t")) throw new ChaincodeException("FINAL_RESULT_CONFLICT");
+            if (!new JSONObject(saved).getString("result").equals(result)) {
+                throw new ChaincodeException("FINAL_RESULT_CONFLICT");
+            }
             return saved;
         }
-        String value = result + "\t" + evidenceHash;
+        // Drunix's sample SQL state store requires JSON. Both fields were validated above.
+        String value = String.format("{\"result\":\"%s\",\"evidenceHash\":\"%s\"}", result, evidenceHash);
         context.getStub().putStringState(recordId, value);
         return value;
     }

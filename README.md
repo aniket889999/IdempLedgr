@@ -519,10 +519,13 @@ while the simulated payments continue. The contract accepts the same result
 again, preserves its first evidence hash, and rejects a contradictory result.
 
 Use the [official Drunix test-network guide](https://github.com/npci/drunix/blob/main/drunix-network/test-network/README.md)
-for the host prerequisites. Clone it outside this project, build its tools,
-and start its sample channel. From that sample's `test-network` directory,
-set the path and deploy the finality contract. Set `IDEMPLEDGR_REPO` to the
-absolute path of this repository before changing directories.
+for the host prerequisites. Clone it outside this project and build its
+tools. Run `export IDEMPLEDGR_REPO="$PWD"` from this project before changing
+to the sample's `test-network` directory.
+
+If the sample cannot pull `npcioss/fabric-javaenv:2.5`, set
+`chaincode.java.runtime` to `hyperledger/fabric-javaenv:2.5` in the clone's
+`compose/docker/peercfg/core.yaml` before starting it.
 
 ```sh
 export IDEMPLEDGR_DRUNIX_NETWORK="$PWD"
@@ -530,6 +533,15 @@ export IDEMPLEDGR_DRUNIX_NETWORK="$PWD"
 ./network.sh deployCC -c mychannel -ccn idempledgr-finality \
   -ccp "$IDEMPLEDGR_REPO/drunix/chaincode-java" -ccl java \
   -ccep "AND('Org1MSP.peer','Org2MSP.peer')"
+```
+
+If Docker reports a missing `dev-peer0...` image after deployment, build the
+two images from the installed Java distribution. This uses Fabric's public
+Java 2.5 runtime and the names expected by the Drunix sample peers.
+
+```sh
+CONTRACT_DIR="$IDEMPLEDGR_REPO/drunix/chaincode-java"
+bash "$IDEMPLEDGR_REPO/drunix/build-peer-images.sh" "$CONTRACT_DIR/build/install/idempledgr-finality"
 ```
 
 Back in this project, use a fresh directory for each simulation and keep its
