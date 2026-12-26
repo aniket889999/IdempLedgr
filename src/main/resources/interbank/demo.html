@@ -3,55 +3,55 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#13214a">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%231f4fd8'/%3E%3Cpath d='M9 8h14v16H9zM9 16h14M13 20h6' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<meta name="theme-color" content="#ffffff">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%232563eb'/%3E%3Cpath d='M9 8h14v16H9zM9 16h14M13 20h6' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 <title>IdempLedgr: break a payment</title>
 <style>
 /* Same colors as the main app. Green, amber and red are only used for status. */
 :root {
   color-scheme: light;
   font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  --ink: #111b34; --muted: #5a6580; --line: #e0e5f0; --field: #bcc6da; --page: #f3f6fc; --paper: #fff;
-  --navy: #13214a; --brand: #1f4fd8; --brand-soft: #e6edff;
-  --green: #0b7a4b; --green-soft: #dff5e9;
-  --amber: #855000; --amber-fill: #f3b03d; --amber-soft: #fff1d6;
-  --red: #bd2138; --red-soft: #fde8eb;
+  --ink: #171a21; --muted: #5f6673; --line: #e6e8ec; --field: #cdd1d8; --page: #f7f8fa; --paper: #fff;
+  --brand: #2563eb; --brand-soft: #edf3fe;
+  --green: #18794e; --green-soft: #e9f6ef;
+  --amber: #8a5800; --amber-fill: #eeb04a; --amber-soft: #fdf4e1;
+  --red: #c0313f; --red-soft: #fdeeef;
   /* Solid backgrounds. They stay the same in dark mode. */
-  --brand-fill: #1f4fd8; --green-fill: #0b7a4b; --red-fill: #bd2138; --on-amber: #111b34;
-  --hover: #eff3fc; --track: #dbe2f0;
+  --brand-fill: #2563eb; --green-fill: #2a9063; --red-fill: #c9404d; --on-amber: #171a21;
+  --hover: #f1f3f5; --track: #e8eaee;
 }
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --ink: #e8edfb; --muted: #a3afcd; --line: #2a365c; --field: #4a5985; --page: #0c132a; --paper: #151e3a;
-  --navy: #1b2a5e; --hover: #1e294b; --track: #2c385e; --faint: #5a6993;
-  --brand: #a3bcff; --brand-soft: #22315f;
-  --green: #66d8a4; --green-soft: #12392e; --amber: #f5c66c; --amber-soft: #3f3112; --red: #ff9caa; --red-soft: #47202c;
+  --ink: #eceef2; --muted: #a2a9b5; --line: #2b2f37; --field: #474d58; --page: #111317; --paper: #1a1d23;
+  --hover: #23272e; --track: #30353e; --faint: #666d79;
+  --brand: #8fb4ff; --brand-soft: #1f2c47;
+  --green: #6fcf9f; --green-soft: #17332a; --amber: #e9bd6b; --amber-soft: #372d18; --red: #f49aa5; --red-soft: #3d2228;
 }
 *, *::before, *::after { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
 body { margin: 0; background: var(--page); color: var(--ink); font-size: 15px; line-height: 1.5; }
 h1, h2, p, ul { margin: 0; }
-h1 { font-size: clamp(24px, 3vw, 32px); font-weight: 760; letter-spacing: -.028em; line-height: 1.15; }
-h2 { font-size: 18px; font-weight: 700; letter-spacing: -.015em; }
+h1 { font-size: clamp(24px, 3vw, 32px); font-weight: 600; letter-spacing: -.028em; line-height: 1.15; }
+h2 { font-size: 18px; font-weight: 620; letter-spacing: -.015em; }
 svg { flex: none; width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 small, .small { font-size: 13px; }
 small, .muted { color: var(--muted); }
 .top { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px clamp(14px, 3vw, 32px); border-bottom: 1px solid var(--line); background: var(--paper); }
-.brand { display: flex; align-items: center; gap: 10px; font-size: 19px; font-weight: 760; letter-spacing: -.03em; }
+.brand { display: flex; align-items: center; gap: 10px; font-size: 19px; font-weight: 600; letter-spacing: -.02em; }
 .brand i { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 9px; background: var(--brand-fill); color: #fff; }
 #theme { width: 44px; padding: 0; display: grid; place-items: center; color: var(--muted); }
 #clock { margin-left: auto; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; text-align: right; }
 main { display: grid; grid-template: "title title" auto "flow flow" auto "send banks" auto "send log" 1fr / 320px minmax(0, 1fr); gap: 16px; max-width: 1180px; margin: auto; padding: 22px clamp(14px, 3vw, 32px) 48px; }
 .title { grid-area: title; }
-.panel { min-width: 0; padding: 20px; border: 1px solid var(--line); border-radius: 18px; background: var(--paper); }
+.panel { min-width: 0; padding: 20px; border: 1px solid var(--line); border-radius: 14px; background: var(--paper); }
 
 button, input, select { min-height: 44px; padding: 8px 13px; border: 1px solid var(--field); border-radius: 11px; background: var(--paper); color: inherit; font: inherit; }
 input, select { font-size: 16px; }
-button { font-weight: 640; cursor: pointer; }
+button { font-weight: 600; cursor: pointer; }
 button:hover { background: var(--hover); }
-:focus-visible { outline: 3px solid #7ea2ff; outline-offset: 2px; }
+:focus-visible { outline: 3px solid #93b4f8; outline-offset: 2px; }
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 99px; background: var(--brand-soft); color: var(--brand); font-size: 12.5px; font-weight: 640; white-space: nowrap; }
+.pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 99px; background: var(--brand-soft); color: var(--brand); font-size: 12.5px; font-weight: 600; white-space: nowrap; }
 .pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .pill.good { background: var(--green-soft); color: var(--green); }
 .pill.wait { background: var(--amber-soft); color: var(--amber); }
@@ -64,19 +64,19 @@ button:hover { background: var(--hover); }
 .flow .head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 18px 20px 0; }
 .track { position: relative; max-width: 860px; margin: 18px auto 0; padding: 48px 0 0; }
 .stops { display: grid; grid-template-columns: repeat(3, 1fr); text-align: center; line-height: 1.3; }
-.stops svg { box-sizing: content-box; position: relative; z-index: 1; width: 26px; height: 26px; padding: 14px; border-radius: 50%; background: var(--navy); color: #fff; }
-.stops .down svg { background: var(--red-fill); }
+.stops svg { box-sizing: content-box; position: relative; z-index: 1; width: 26px; height: 26px; padding: 14px; border-radius: 50%; background: var(--brand-soft); color: var(--brand); }
+.stops .down svg { background: var(--red-soft); color: var(--red); }
 .stops strong { display: block; margin-top: 6px; }
-.leg { position: absolute; top: 73px; height: 4px; width: calc(33.33% - 62px); background: var(--track); border-radius: 2px; }
+.leg { position: absolute; top: 73px; height: 2px; width: calc(33.33% - 62px); background: var(--track); border-radius: 2px; }
 .leg.left { left: calc(16.67% + 31px); }
 .leg.right { left: calc(50% + 31px); }
-.leg.ask, .leg.wait, .leg.cut { background: repeating-linear-gradient(90deg, var(--c) 0 10px, transparent 10px 18px) 0 0 / 18px 4px; }
+.leg.ask, .leg.wait, .leg.cut { background: repeating-linear-gradient(90deg, var(--c) 0 10px, transparent 10px 18px) 0 0 / 18px 2px; }
 .leg.ask { --c: var(--brand); animation: ask .6s linear infinite; }
 .leg.wait { --c: var(--amber-fill); animation: ask 1.6s linear infinite; }
 .leg.cut { --c: var(--red); opacity: .55; }
 .leg.back { animation-direction: reverse; }
 @keyframes ask { to { background-position: 18px 0; } }
-.coin { position: absolute; top: 0; left: 16.67%; z-index: 2; padding: 5px 13px; border-radius: 99px; background: var(--brand-fill); color: #fff; font-weight: 720; font-variant-numeric: tabular-nums; white-space: nowrap; transform: translateX(-50%); transition: left .7s cubic-bezier(.4, 0, .2, 1), background-color .3s; }
+.coin { position: absolute; top: 0; left: 16.67%; z-index: 2; padding: 5px 13px; border-radius: 99px; background: var(--brand-fill); color: #fff; font-weight: 620; font-variant-numeric: tabular-nums; white-space: nowrap; transform: translateX(-50%); transition: left .7s cubic-bezier(.4, 0, .2, 1), background-color .3s; }
 .coin::after { content: ""; position: absolute; left: 50%; bottom: -5px; width: 10px; height: 10px; background: inherit; transform: translateX(-50%) rotate(45deg); }
 .coin.middle { left: 50%; background: var(--amber-fill); color: var(--on-amber); }
 .coin.payee { left: 83.33%; }
@@ -85,12 +85,11 @@ button:hover { background: var(--hover); }
 .coin[hidden] { display: none; }
 .story { min-height: 82px; padding: 16px 20px; text-align: center; }
 .story strong { display: block; font-size: 18px; letter-spacing: -.015em; line-height: 1.35; }
-.books { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 30px; padding: 15px 20px; background: var(--navy); color: #fff; }
+.books { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 30px; padding: 15px 20px; border-top: 1px solid var(--line); }
 .books strong { flex: 1 1 230px; font-size: 17px; }
-.books span { display: block; color: #b9c6ea; font-size: 13px; }
+.books span { display: block; color: var(--muted); font-size: 13px; }
 .books b { font-variant-numeric: tabular-nums; }
-.books.bad { background: var(--red-fill); }
-.books.bad span { color: #ffe0e4; }
+.books.bad { background: var(--red-soft); color: var(--red); }
 
 .send { grid-area: send; align-self: start; }
 .send .row { margin-top: 10px; }
@@ -100,8 +99,8 @@ button:hover { background: var(--hover); }
 .send [data-s] small { display: block; font-weight: 450; }
 .send .row button { flex: 1; }
 .unsafe { display: flex; gap: 12px; align-items: center; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); cursor: pointer; }
-.unsafe strong { display: block; font-weight: 660; line-height: 1.35; }
-.unsafe input { flex: none; position: relative; appearance: none; width: 46px; min-height: 0; height: 28px; padding: 0; border: 0; border-radius: 99px; background: #aab5cb; cursor: pointer; transition: background-color .15s; }
+.unsafe strong { display: block; font-weight: 600; line-height: 1.35; }
+.unsafe input { flex: none; position: relative; appearance: none; width: 46px; min-height: 0; height: 28px; padding: 0; border: 0; border-radius: 99px; background: #a9afba; cursor: pointer; transition: background-color .15s; }
 .unsafe input::before { content: ""; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: #fff; transition: transform .15s; }
 .unsafe input:checked { background: var(--red-fill); }
 .unsafe input:checked::before { transform: translateX(18px); }
@@ -126,7 +125,7 @@ td button[aria-pressed="true"] { border-color: var(--brand); background: var(--b
 #events { max-height: 360px; margin-top: 8px; padding: 0; overflow: auto; list-style: none; }
 #events li { display: grid; grid-template-columns: 66px 30px minmax(0, 1fr); gap: 8px; padding: 5px 0; font-size: 14px; }
 #events time, #events i { color: var(--muted); font-style: normal; font-variant-numeric: tabular-nums; }
-.t-guard { color: var(--green); font-weight: 640; }
+.t-guard { color: var(--green); font-weight: 600; }
 .t-alarm, .t-crash, .t-lost { color: var(--red); }
 .t-late, .t-twice { color: var(--amber); }
 .empty { padding: 10px 20px 0; color: var(--muted); }
@@ -215,10 +214,9 @@ const STATUS = {
 };
 const pill = state => '<span class="pill ' + STATUS[state][1] + '">' + STATUS[state][0] + "</span>";
 
-// Follows the computer's light or dark setting until the user picks one.
-const THEME = "idempledgr.theme", system = matchMedia("(prefers-color-scheme: dark)");
-const showTheme = () => { document.documentElement.dataset.theme = localStorage.getItem(THEME) || (system.matches ? "dark" : "light"); };
-system.addEventListener("change", showTheme);
+// Light until the user picks dark.
+const THEME = "idempledgr.theme";
+const showTheme = () => { document.documentElement.dataset.theme = localStorage.getItem(THEME) || "light"; };
 showTheme();
 
 const shown = {};
