@@ -73,6 +73,7 @@ public class ResolutionStore {
             outcomes.recordReply(paymentId, reply.rawReply());
         }
         if (updated == 0) {
+            outcomes.recordDisagreement(paymentId, replies.getLast().outcome());
             return false;
         }
 
