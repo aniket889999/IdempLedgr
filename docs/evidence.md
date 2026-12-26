@@ -48,11 +48,12 @@ credit, no refund, and money conservation for the recovered payments.
 The ownership checks, operator tokens, review queue, and conflict records are
 Java and PostgreSQL behavior outside the TLA+ model.
 
-The isolated Compose rehearsal also checked an ownership edge case. A fresh
-request against another client’s account returned `404`. Sending the same
-request with an idempotency key already used by the caller returned `422`
-through the request mismatch check. Neither request created a payment on the
-other client’s account.
+The isolated Compose rehearsal found an ownership edge case. A fresh request
+against another client’s account returned `404`, but reusing one of the caller’s
+existing idempotency keys returned `422` through the request mismatch check.
+Neither request moved money. Ownership is now checked first, so both return
+`404`. `PaymentApiTest.reusingAKeyWithAnotherClientsAccountReturns404AndMovesNoMoney`
+failed before the fix and passes after it.
 
 ## Recorded results
 
@@ -67,6 +68,7 @@ other client’s account.
 | 26 Dec 2026 | `05a2358` (merged) | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `./check-model.sh` | Safe model checked 10,692 distinct states in 1 second. The broken model reached the expected `NeverPaidAndRefunded` violation in six states. | — | — |
 | 26 Dec 2026 | `05a2358` (merged) | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `./mvnw test` | 56 tests, zero failures, errors, or skips. Both hard-crash cases passed. | — | — |
 | 26 Dec 2026 | `05a2358` (merged) | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `docker compose run --rm --build k6` | 1,000 accepted and settled, zero HTTP failures, 69.34 ms POST p95. | 552.79/s | 4.991 s median, 6.419 s p95, 6.458 s slowest. |
+| 26 Dec 2026 | `07d5b84` (ownership fix) | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `./mvnw surefire:test -Dtest=…`, run as two parallel halves | 57 tests, zero failures, errors, or skips. Both hard-crash cases passed. | — | — |
 
 The [original load report](../load/results.md) records the setup and a separate
 single-payment outage recovery in 2.38 seconds after reconnect. The current k6

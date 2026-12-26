@@ -204,6 +204,27 @@ class PaymentApiTest {
     }
 
     @Test
+    void reusingAKeyWithAnotherClientsAccountReturns404AndMovesNoMoney() throws Exception {
+        UUID client = UUID.randomUUID();
+        UUID otherClient = UUID.randomUUID();
+        UUID ownSender = openAccount(client, 100L);
+        UUID otherSender = openAccount(otherClient, 100L);
+        HttpResponse<String> original = send(paymentRequest(client, "reused-key", ownSender, "20"));
+        assertThat(original.statusCode()).as(original.body()).isEqualTo(201);
+
+        HttpResponse<String> crossed = send(paymentRequest(client, "reused-key", otherSender, "20"));
+
+        assertThat(crossed.statusCode()).as(crossed.body()).isEqualTo(404);
+        assertThat(balance(ownSender)).isEqualTo(80L);
+        assertThat(balance(otherSender)).isEqualTo(100L);
+        assertFootprint(client, 1);
+        assertFootprint(otherClient, 0);
+        HttpResponse<String> replay = send(paymentRequest(client, "reused-key", ownSender, "20"));
+        assertThat(replay.statusCode()).as(replay.body()).isEqualTo(200);
+        assertThat(body(replay).get("id").asText()).isEqualTo(body(original).get("id").asText());
+    }
+
+    @Test
     void rejectedRequestCreatesNoPaymentAndLeavesTheKeyAvailable() throws Exception {
         UUID client = UUID.randomUUID();
         UUID sender = openAccount(client, 10L);

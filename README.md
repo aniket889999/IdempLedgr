@@ -147,8 +147,8 @@ and idempotency keys in the demo. It provides no login or verified identity.
 | `GET /payments/{id}` as the original client | `200` with the payment, deadline, review flag, and posting history |
 | `GET /payments/{id}` as another client | `404` |
 
-An ownership edge case remains. Reusing one of the caller’s existing keys with
-an unowned sender returns `422` through the request mismatch check. The request
+The API checks account ownership before it looks at the idempotency key. Reusing
+one of the caller’s existing keys with an unowned sender also returns `404` and
 creates no payment or debit.
 
 This example body uses the first funded Compose demo account. Send it with the
