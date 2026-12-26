@@ -1,162 +1,74 @@
 # IdempLedgr demo script
 
-**Target length** · 2 minutes, 5 seconds. Use the six scenes below as the edit
-order. The ledger stays healthy throughout, so you can record them in order.
+**Target length** · 2 minutes, 10 seconds. Record the scenes in order. Scenes 1 to
+5 use only the app.
 
 ## Set up the recording
 
-Start Docker Desktop. In the project root, run the following commands in a
-terminal with `curl`, `jq`, and Java 25 available. Use a fresh project name for
-each take. The `idempledgr-gpt-film` name gives this take its own database.
+Start Docker Desktop. From the project root, start the app with an empty database.
+The `idempledgr-film` name keeps this take separate from your other data.
 
 ```sh
-DEMO_PROJECT=idempledgr-gpt-film
-export IDEMPLEDGR_PORT=18086 IDEMPLEDGR_BANK_PORT=18087
-export IDEMPLEDGR_PROMETHEUS_PORT=19096 IDEMPLEDGR_GRAFANA_PORT=13006
-export IDEMPLEDGR_OPERATOR_TOKEN=idempledgr-local-operator
-LEDGER=http://127.0.0.1:18086
-BANK=http://127.0.0.1:18087
-CLIENT_TOKEN=idempledgr-local-client
-REVIEWER_TOKEN=idempledgr-local-reviewer
-SENDER=00000000-0000-0000-0000-000000000065
-
-dc() { docker compose -p "$DEMO_PROJECT" "$@"; }
-latest_id() { curl -fsS "$LEDGER/demo/state" | jq -er '.payments[0].id'; }
-payment() { curl -fsS -H "Authorization: Bearer $CLIENT_TOKEN" "$LEDGER/payments/$1"; }
-show_payment() {
-  payment "$1" | jq -c '.payment | {id, state, amountPaise}'
-  curl -fsS "$BANK/credits/$1" | jq -c '{bankReference, outcome}'
-  curl -fsS "$LEDGER/invariants" | jq -c '{inTransitPaise, healthy}'
-}
-statement() {
-  curl -fsS -H "Authorization: Bearer $CLIENT_TOKEN" "$LEDGER/accounts/$SENDER/entries" |
-    jq -c --arg id "$1" '{balancePaise, holds: [.entries[] | select(.paymentId == $id and .postingType == "HOLD")] | length}'
-}
-upload() {
-  curl -fsS -H 'Content-Type: text/csv' -H "X-Operator-Token: $IDEMPLEDGR_OPERATOR_TOKEN" \
-    --data-binary "@$1" "$LEDGER/settlement-files"
-}
-approve() {
-  curl -sS -X POST -H "X-Operator-Token: $2" "$LEDGER/settlement-declines/$1/approval" |
-    jq -c '{result, status, detail} | with_entries(select(.value != null))'
-}
-
-dc up --build --wait
-./check-model.sh
+docker compose -p idempledgr-film up --build --wait
 ```
 
-Open [the payment demo](http://127.0.0.1:18086/). Keep the terminal beside the
-browser. Wait for **Ledger checks passed**. Leave **Sender 1** and `3500` paise
-selected throughout.
+Open [the app](http://127.0.0.1:8080/) in a browser window about 1280 pixels wide.
+Select **Customer** to fill in the demo password, then **Log in**.
 
-## 1. The danger · 0:00–0:20
+## 1. The danger · 0:00–0:22
 
-**On screen** · **What if the bank goes silent?** with ₹700.00 lost on the left and
-₹0.00 on the right.
+**On screen** · **Why it matters** with ₹700.00 lost on the left and ₹0.00 on the right.
 
-Click **Run comparison**. It takes about 10 seconds. Cut the wait in the edit, and
-keep the moment when both results appear.
+Open **Why it matters** and select **Run comparison**. It takes about 6 seconds.
+Each tile is one payment: amber is held, red is refunded, and green is paid.
 
 **Say** · “The bank paid, but its replies were lost. A simple ledger treats silence
 as failure, refunds, and pays twice. Mine never guesses. It holds the money until
 the bank answers.”
 
-## 2. Pay and retry · 0:20–0:37
+## 2. A payment when the bank is silent · 0:22–0:50
 
-**On screen** · **Same payment** in the browser and `holds: 1` in the terminal.
+**On screen** · The four-step payment tracker, stopped at **Bank is silent**.
 
-Click **Pay** once and wait for `PAID`. Click **Retry same key**. Point to the
-same payment ID and the unchanged sender balance. Use the statement to show
-the one debit.
+At the top, set the bank connection to **Replies lost**. Open **Send money**,
+choose **Asha Kirana Store**, enter `35`, select **Continue**, then **Pay ₹35.00**.
 
-```sh
-first_id=$(latest_id)
-statement "$first_id"
-```
+**Say** · “I pay ₹35 while the bank’s replies are lost. The customer can see exactly
+where the money is. It left the account once, it is held safely, and we keep asking
+the bank.”
 
-**Say** · “The first request debits ₹35. The retry returns the same payment ID,
-and there is still one debit.”
+## 3. Pressing Pay twice · 0:50–1:02
 
-## 3. The bank paid and its reply was lost · 0:37–0:59
+**On screen** · “Same payment returned. You were not charged again.”
 
-**On screen** · `UNKNOWN`, ₹35 in transit, the 24-hour review timer, and
-`CREDITED` for the same reference at the simulator.
+On the same page, select **Send it again**.
 
-```sh
-dc exec -T proxy /toxiproxy-cli toxic add -t timeout -a timeout=0 bank
-```
+**Say** · “If the app sends the same request twice, the customer is still charged only once.”
 
-Click **Pay** once. The command blocks replies, and the credit can still reach
-the simulator. Wait for the new top row to say `UNKNOWN`, then show both
-results in the terminal.
+## 4. A fake bank file · 1:02–1:28
 
-```sh
-lost_id=$(latest_id)
-show_payment "$lost_id"
-```
+**On screen** · The added row and the red “File refused” message.
 
-Click the payment ID in the browser to open **Where is my money?**, then close it.
+Log out. Choose **Bank operator** and log in. Open **Bank files**, select **Get
+today’s bank file**, **Make a fake file**, then **Upload to the ledger**.
 
-**Say** · “The simulator credited this payment. The ledger hasn’t received the
-reply, so it holds the ₹35 and shows the 24-hour review timer.”
+**Say** · “An operator can upload the bank’s settlement file. I change it by hand.
+The login is valid, but the bank’s signature no longer matches, so the ledger
+refuses the whole file.”
 
-## 4. Replies return · 0:59–1:13
+## 5. The real file finishes the payment · 1:28–1:50
 
-**On screen** · The same ID becomes `PAID`, transit drops to ₹0, and the bank
-export shows one credit for that reference.
+**On screen** · “1 held payment completed”, then **Paid** in **Overview**.
 
-```sh
-dc exec -T proxy /toxiproxy-cli toxic remove -n timeout_downstream bank
-```
+Select **Get today’s bank file** again, then **Upload to the ledger**. Open
+**Overview**. The bank connection still says **Replies lost**.
 
-Wait for the same browser row to say `PAID`. Show the payment and export row.
+**Say** · “The real signed file settles the payment, even though the live connection
+is still broken. Every rupee is accounted for.”
 
-```sh
-show_payment "$lost_id"
-curl -fsS "$BANK/settlement-file" | awk -F, -v id="$lost_id" 'NR == 1 || $1 == id'
-```
+Set the bank connection back to **Online**.
 
-**Say** · “Replies are back, and the resolver settles the same payment. The bank
-export still shows one credit for that reference.”
-
-## 5. A wrong settlement file · 1:13–1:47
-
-**On screen** · A new `UNKNOWN` payment that the simulator already credited,
-the wrong file waiting under **Needs review**, and then the same payment `PAID`.
-
-```sh
-dc exec -T proxy /toxiproxy-cli toxic add -t timeout -a timeout=0 bank
-```
-
-Click **Pay** and wait for `UNKNOWN`. Upload a deliberately wrong `DECLINED` row
-for that payment, then try to approve it as the same operator.
-
-```sh
-wrong_id=$(latest_id)
-show_payment "$wrong_id"
-scene_files=$(mktemp -d)
-printf 'bank_reference,final_answer,amount_paise\n%s,DECLINED,3500\n' "$wrong_id" > "$scene_files/wrong.csv"
-upload "$scene_files/wrong.csv" | jq -c '.results[0]'
-approve "$wrong_id" "$IDEMPLEDGR_OPERATOR_TOKEN"
-```
-
-Show `AWAITING_APPROVAL`, the `403`, and the **Needs review** row. Restore the
-replies and approve at once as the second operator.
-
-```sh
-dc exec -T proxy /toxiproxy-cli toxic remove -n timeout_downstream bank
-approve "$wrong_id" "$REVIEWER_TOKEN"
-show_payment "$wrong_id"
-```
-
-Show `PAID` and **Ledger checks passed**. The decision says `BANK_SAYS_CREDITED`.
-If the resolver reached the bank first, it says `The payment is already PAID`.
-
-**Say** · “This settlement file wrongly says the payment was declined. The person
-who uploaded it can’t approve the refund. When a second person approves, the
-ledger asks the bank again, learns it was credited, and doesn’t refund.”
-
-## 6. The counterexample and the limits · 1:47–2:05
+## 6. The model check and the limits · 1:50–2:10
 
 **On screen** · The successful safe-model check and the expected
 `NeverPaidAndRefunded` violation in the deliberately broken model.
@@ -165,8 +77,17 @@ ledger asks the bank again, learns it was credited, and doesn’t refund.”
 ./check-model.sh
 ```
 
-**Say** · “I model-checked the core rules in a two-payment model. This is a
-prototype with a simulated bank and synthetic money.”
+**Say** · “I model-checked the core rules in a two-payment model, and tested crashes
+of the ledger, database and bank. This is a prototype with a simulated bank and
+synthetic money.”
 
-After recording, run `dc down` in the recording terminal. For a clean take,
-choose a new `DEMO_PROJECT` name before starting again.
+## If someone asks about refunds
+
+Set the bank to **Replies lost** and pay **Closed account** as the customer. As the
+operator, upload the bank’s file. As the reviewer, select **Approve and ask the
+bank**. The ledger refuses while the bank is silent. Set the bank to **Online** and
+approve again at once. The bank confirms the decline and the money goes back. If
+the ledger’s own check reaches the bank first, the refund happens without approval.
+
+After recording, run `docker compose -p idempledgr-film down`. For a clean take,
+use a new project name.

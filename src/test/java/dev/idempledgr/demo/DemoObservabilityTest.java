@@ -5,6 +5,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.List;
 import java.util.UUID;
 
 import dev.idempledgr.bank.BankProtocol.Outcome;
@@ -29,7 +30,7 @@ import tools.jackson.databind.ObjectMapper;
 import static org.assertj.core.api.Assertions.assertThat;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
-        "idempledgr.demo.enabled=true", "idempledgr.outbox.enabled=false", "idempledgr.resolver.enabled=false"
+        "idempledgr.demo.enabled=true", "idempledgr.operators.demo=test-operator", "idempledgr.roles.demo=REVIEW,UPLOAD", "idempledgr.outbox.enabled=false", "idempledgr.resolver.enabled=false"
 })
 @Testcontainers
 class DemoObservabilityTest {
@@ -73,7 +74,9 @@ class DemoObservabilityTest {
     void demoServesOnePageAndReportsHeldMoneyAndUnknownPaymentAge() throws Exception {
         HttpResponse<String> page = send(request("/").GET());
         assertThat(page.statusCode()).isEqualTo(200);
-        assertThat(page.body()).contains("Payment ledger", "Retry same key", "Run 1,000 payments", "Time to deadline");
+        assertThat(page.body()).contains("/app.js", "/app.css");
+        assertThat(send(request("/app.js").GET()).body()).contains("Log in", "Send money", "Where is my money?");
+        assertThat(send(request("/app.css").GET()).statusCode()).isEqualTo(200);
         JsonNode opening = read("/demo/state");
         assertThat(opening.path("accounts").size()).isEqualTo(10);
         assertThat(opening.path("ledger").path("openingPaise").stringValue()).isEqualTo("10000000");
@@ -108,6 +111,42 @@ class DemoObservabilityTest {
                         "idempledgr_payments_unknown_oldest_seconds ",
                         "idempledgr_payments_review 1.0",
                         "idempledgr_ledger_violations 0.0");
+    }
+
+    @Test
+    void signingInNeedsThePasswordAndEachRoleSeesOnlyItsOwnPages() throws Exception {
+        assertThat(signIn("customer", "wrong").statusCode()).isEqualTo(401);
+        assertThat(signIn("nobody", "customer-demo").statusCode()).isEqualTo(401);
+        // This test configures no reviewer, so nobody can sign in as one.
+        assertThat(signIn("reviewer", "reviewer-demo").statusCode()).isEqualTo(401);
+        for (String path : List.of("/demo/state", "/demo/wallet", "/demo/comparison", "/demo/bank-link", "/demo/bank-file")) {
+            assertThat(send(request(path).setHeader("Authorization", "").GET()).statusCode()).as(path).isEqualTo(401);
+        }
+
+        JsonNode customer = json.readTree(signIn("customer", "customer-demo").body());
+        assertThat(customer.path("role").stringValue()).isEqualTo("CUSTOMER");
+        String bearer = "Bearer " + customer.path("token").stringValue();
+        UUID mine = pay("wallet-mine", SENDER);
+        UUID someoneElses = pay("wallet-other", new UUID(0L, 102L));
+        String wallet = send(request("/demo/wallet").setHeader("Authorization", bearer).GET()).body();
+        assertThat(wallet).contains(mine.toString()).doesNotContain(someoneElses.toString());
+        assertThat(send(request("/review").setHeader("Authorization", bearer).GET()).statusCode()).isEqualTo(401);
+
+        JsonNode operator = json.readTree(signIn("operator", "operator-demo").body());
+        assertThat(operator.path("role").stringValue()).isEqualTo("OPERATOR");
+        String token = operator.path("token").stringValue();
+        assertThat(send(request("/demo/state").setHeader("X-Operator-Token", token).GET()).statusCode()).isEqualTo(200);
+        assertThat(send(request("/demo/wallet").setHeader("Authorization", "").setHeader("X-Operator-Token", token).GET())
+                .statusCode()).isEqualTo(401);
+        assertThat(send(request("/settlement-declines/" + mine + "/approval").setHeader("X-Operator-Token", token)
+                .POST(HttpRequest.BodyPublishers.noBody())).statusCode()).isEqualTo(403);
+    }
+
+    private HttpResponse<String> signIn(String username, String password) throws Exception {
+        return send(request("/demo/session").setHeader("Authorization", "").setHeader("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString("""
+                        {"username":"%s","password":"%s"}
+                        """.formatted(username, password))));
     }
 
     @Test
@@ -177,11 +216,15 @@ class DemoObservabilityTest {
     }
 
     private UUID pay(String key) throws Exception {
+        return pay(key, new UUID(0L, 102L));
+    }
+
+    private UUID pay(String key, UUID sender) throws Exception {
         HttpResponse<String> accepted = send(request("/payments")
                 .header("Content-Type", "application/json").header("Idempotency-Key", key)
                 .POST(HttpRequest.BodyPublishers.ofString("""
                         {"senderAccountId":"%s","recipientReference":"seal","amountPaise":100}
-                        """.formatted(new UUID(0L, 102L)))));
+                        """.formatted(sender))));
         assertThat(accepted.statusCode()).as(accepted.body()).isEqualTo(201);
         return UUID.fromString(json.readTree(accepted.body()).path("id").stringValue());
     }

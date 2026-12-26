@@ -42,6 +42,8 @@ credit, no refund, and money conservation for the recovered payments.
 | Account ownership | `PaymentApiTest.aClientCannotDebitOrReadAnotherClientsAccount` | The owner can submit a payment and read the statement. Another client gets `404` for both. |
 | Operator tokens | `OutboxDeliveryTest.operatorEndpointsRefuseMissingAndWrongTokens` | Settlement upload and review reject unauthorized calls with `401`. Held money stays held. |
 | Client tokens | `PaymentApiTest.missingWrongAndRevokedTokensAreRefusedAndMoveNoMoney` | Missing, wrong, expired, and revoked tokens get `401`. Only an operator with the `CLIENTS` role can issue and revoke a token. |
+| Signed settlement files | `OutboxDeliveryTest.aFileTheBankDidNotSignMovesNoMoney`, `theBanksOwnSignedExportSettlesAPaymentWhileItsRepliesAreUnavailable`, and `aLedgerWithoutTheBanksKeyRefusesEverySettlementFile` | Edited files, missing signatures, and another key’s signature are refused and the money stays held. The bank’s own export settles the payment once while the bank is unreachable. |
+| Demo sign-in and roles | `DemoObservabilityTest.signingInNeedsThePasswordAndEachRoleSeesOnlyItsOwnPages` | Wrong passwords and missing tokens get `401`. The customer sees only one account, and an operator cannot approve a decline. |
 | Decline approval | `OutboxDeliveryTest.settlementFileRefundsOnlyTheRecordedFinalDeclineAndOnlyOnce`, `aWrongDeclineFileCannotRefundWhenTheBankSaysCredited`, and `approvalIsRefusedUnlessTheBankConfirmsTheDecline` | The uploader cannot approve. A second operator’s approval refunds only on a live bank `DECLINED`. `NOT_FOUND` and silence keep the money held. |
 | Ledger comparison and payment story | `LedgerComparisonTest.onlyTheLedgerThatRefundsOnTimeoutPaysTwiceWhenBankRepliesAreLost` | With bank replies lost through Toxiproxy, the simple ledger refunds 20 payments that the bank credited. IdempLedgr settles all 20 and refunds none. The payment story explains the wait to its owner only. |
 | Queue limit | `PaymentApiTest.aFullQueueRefusesNewPaymentsButStillAnswersRetries` | A full queue gives new payments `503` without a debit. A retry of an accepted payment still returns it. |
@@ -79,6 +81,8 @@ failed before the fix and passes after it.
 | 26 Dec 2026 | Remaining limitations (migration V7) | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `./check-model.sh` and `./mvnw surefire:test -Dtest=…`, as three parallel parts | Both model checks behaved as expected. 65 tests, zero failures, errors, or skips. | — | — |
 | 26 Dec 2026 | Remaining limitations (migration V7) | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | 25 seconds of load with 20 users while bank replies were blocked | 5,221 payments accepted, then new ones got `503`. A retry of an accepted payment still returned `200`. The ledger stayed healthy. | — | All settled within 7 s of the bank’s return. |
 | 26 Dec 2026 | Ledger comparison and payment story | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `./check-model.sh` and `./mvnw surefire:test -Dtest=…`, as three parallel parts | Both model checks behaved as expected. 66 tests, zero failures, errors, or skips. | — | — |
+| 26 Dec 2026 | Signed settlement files | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `./mvnw surefire:test -Dtest=…`, in parallel parts | 69 tests passed. `oneThousandConcurrentPaymentsConserveMoneyAndNeverOverdraw` first got `503` while five heavy jobs shared the machine, because the database pool had no free connection within 2 seconds. `PaymentApiTest` then passed three times on its own. | — | — |
+| 26 Dec 2026 | App with sign-in and roles | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `./check-model.sh` and `./mvnw surefire:test -Dtest=…`, in parallel parts | Both model checks behaved as expected. 70 tests, zero failures, errors, or skips. | — | — |
 
 The [original load report](../load/results.md) records the setup and a separate
 single-payment outage recovery in 2.38 seconds after reconnect. The current k6
@@ -138,8 +142,8 @@ and `CREDITED` at the simulator. At that version, uploading a wrong `DECLINED` r
 `RESOLVED` and refunded it. Uploading the genuine `CREDITED` row then returned
 `FINAL_ANSWER_CONFLICT`, recorded one affected reference, and made the ledger
 unhealthy. The UI showed the conflict under **Needs review**. A second operator
-must now approve such a row, so the current [demo script](demo-script.md) shows
-the wrong file being stopped.
+must now approve such a row, and the file needs the bank’s signature. The current
+[demo script](demo-script.md) shows a false `CREDITED` file being refused.
 
 ## What this prototype does not do
 
@@ -147,10 +151,14 @@ the wrong file being stopped.
   real bank, UPI, or NPCI.
 - Client and operator tokens are shared secrets. There are no personal user
   accounts or sign-in through an identity provider. Operator tokens change only
-  when the configuration changes. The demo page
-  receives the demo client’s token because it uses synthetic money on localhost.
+  when the configuration changes. The demo
+  sign-in uses three shared accounts with published passwords, has no lockout
+  after wrong passwords, and is only for synthetic money on localhost.
 - The ledger trusts a live final answer from the bank. If the bank contradicts
   itself later, the ledger flags the conflict but cannot take the money back.
+- One bank key is configured at a time. A signed file is trusted for `CREDITED`
+  rows, so a stolen bank key or a mistake by the bank could still mark a payment
+  `PAID`. The key pair in `compose.yaml` is public and only for the simulator.
 - A payment stays held for as long as the bank gives no final answer.
 - The queue limit protects the service under heavy load. It does not raise the
   settlement rate of a single PostgreSQL server.

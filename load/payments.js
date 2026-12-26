@@ -30,12 +30,17 @@ export const options = {
 };
 
 export function setup() {
-  const response = http.get(base + "/demo/state");
+  const login = http.post(base + "/demo/session",
+    JSON.stringify({ username: "customer", password: __ENV.CUSTOMER_PASSWORD || "customer-demo" }),
+    { headers: { "Content-Type": "application/json" } });
+  if (login.status !== 200) fail("Start IdempLedgr with demo mode enabled");
+  const clientHeaders = { Authorization: `Bearer ${login.json("token")}` };
+  const response = http.get(base + "/demo/state", { headers: clientHeaders });
   if (response.status !== 200) fail("Start IdempLedgr with demo mode enabled");
   const demo = response.json();
   if (demo.accounts.length !== 10 || !demo.ledger.healthy) fail("Expected ten demo accounts and a healthy ledger");
   return {
-    clientHeaders: { Authorization: `Bearer ${demo.clientToken}` },
+    clientHeaders,
     accounts: demo.accounts.map(account => account.id),
     total: demo.ledger.totalPaise,
     runId: String(Date.now()) + "-" + Math.random().toString(36).slice(2),

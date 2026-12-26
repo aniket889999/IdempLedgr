@@ -1,8 +1,8 @@
 # IdempLedgr
 
 IdempLedgr is a UPI-style payment ledger. A refund requires a final `DECLINED`
-answer from the bank itself. A settlement file cannot refund on its own. A
-timeout or `NOT_FOUND` keeps the money in transit.
+answer from the bank itself. A settlement file must carry the bank’s signature,
+and it cannot refund on its own. A timeout or `NOT_FOUND` keeps the money in transit.
 
 ## Run the demo
 
@@ -15,33 +15,37 @@ docker compose up --build --wait
 
 | Open | What you can see |
 | --- | --- |
-| [Payment demo](http://127.0.0.1:8080/) | Payments, bank link controls, and live ledger totals |
+| [IdempLedgr app](http://127.0.0.1:8080/) | Sign in as a customer, bank operator, or reviewer |
 | [Grafana](http://127.0.0.1:3000/d/idempledgr) | Unknown payments, invariant checks, throughput, and latency |
 | [Prometheus](http://127.0.0.1:9090/) | Metrics collected from the ledger |
 
-Select **Run comparison** first. It sends 20 payments through IdempLedgr and
-through a simple ledger that refunds on timeout, while the bank’s replies are
-lost. Both use the same simulated bank and link. The result comes from the bank’s
-own records: the simple ledger refunds payments that the bank already credited,
-and IdempLedgr holds the money until the bank answers. The simple ledger is a
-simulation written for this demo and is not any real company’s system. Its
-payments also appear in the simulator’s settlement export, where IdempLedgr
-reports them as unknown references.
+Sign in with one of these demo accounts. The sign-in page can fill them in.
 
-Select a payment ID to open **Where is my money?**, which explains in plain words
-what happened to that payment.
+| Username | Password | What this user can do |
+| --- | --- | --- |
+| `customer` | `customer-demo` | Send money and follow each payment from debit to final answer |
+| `operator` | `operator-demo` | Watch the ledger and upload the bank’s signed files |
+| `reviewer` | `reviewer-demo` | Approve a decline, which the ledger then checks with the bank |
 
-Try **Pay** and **Retry same key**. Check that the payment ID and sender balance
-stay the same after the retry. Select **Run 1,000 payments** and watch the total
-funds stay constant. Then select **Disconnect bank** and **Pay**. Wait for
-`UNKNOWN` and the 24-hour review timer. Select **Reconnect bank** and watch
-the same payment become `PAID`.
+Open **Guided demo** and follow its six steps. The control at the top of each page
+sets the bank connection to **Online**, **Replies lost**, or **Offline**.
+Payments to **Closed account** are always declined by the simulated bank.
+
+**Why it matters** sends 20 payments through IdempLedgr and through a simple
+ledger that refunds on timeout, while the bank’s replies are lost. The result
+comes from the bank’s own records. The simple ledger is a simulation written for
+this demo and is not any real company’s system. The simulator leaves its payments
+out of IdempLedgr’s settlement file.
+
+A correct password returns that user’s API token, and the ledger checks the token
+and its role on every request. These are shared demo accounts. To change the
+passwords outside Compose, set `IDEMPLEDGR_DEMO_CUSTOMER_PASSWORD`,
+`IDEMPLEDGR_DEMO_OPERATOR_PASSWORD`, and `IDEMPLEDGR_DEMO_REVIEWER_PASSWORD`.
 
 See the [architecture page](docs/architecture.md), [test and model evidence](docs/evidence.md),
 [two-minute demo script](docs/demo-script.md), and [original demo video](docs/idempledgr-demo.mp4).
 
-Run the included k6 load test with the bank link online. Run it and the browser
-burst separately because each checks the ledger totals around its own batch.
+Run the included k6 load test with the bank online and nobody else sending payments.
 
 ```sh
 docker compose run --rm --build k6
@@ -226,7 +230,13 @@ applications can use the same database. The simulator uses a separate
 
 Run the simulator in one terminal with those datasource settings.
 
+Create a key pair for the simulated bank in the project root. The simulator signs
+settlement files with the private key, and the ledger gets only the public key.
+Git ignores `bank-key.pem`.
+
 ```sh
+openssl genpkey -algorithm ed25519 -out bank-key.pem
+export BANK_SIMULATOR_SETTLEMENT_PRIVATE_KEY=$(openssl pkey -in bank-key.pem -outform DER | base64)
 java -jar target/idemp-ledgr-0.1.0-SNAPSHOT-bank-simulator.jar
 ```
 
@@ -248,6 +258,7 @@ export IDEMPLEDGR_OPERATORS_DEMO=idempledgr-local-operator
 export IDEMPLEDGR_OPERATORS_REVIEWER=idempledgr-local-reviewer
 export IDEMPLEDGR_ROLES_DEMO=REVIEW,UPLOAD,CLIENTS
 export IDEMPLEDGR_ROLES_REVIEWER=REVIEW,APPROVE
+export IDEMPLEDGR_BANK_SETTLEMENT_PUBLIC_KEY=$(openssl pkey -in bank-key.pem -pubout -outform DER | base64)
 java -jar target/idemp-ledgr-0.1.0-SNAPSHOT.jar
 ```
 
@@ -304,11 +315,28 @@ Missing or invalid tokens return `401`. The following command uses the Compose
 default. If you set `IDEMPLEDGR_OPERATOR_TOKEN` in Compose, use that value.
 
 ```sh
-curl -fsS http://127.0.0.1:8081/settlement-file -o settlement.csv
+signature=$(curl -fsS http://127.0.0.1:8081/settlement-file -o settlement.csv -w '%header{x-bank-signature}')
 curl --fail-with-body -H 'Content-Type: text/csv' \
-  -H 'X-Operator-Token: idempledgr-local-operator' --data-binary @settlement.csv \
+  -H 'X-Operator-Token: idempledgr-local-operator' -H "X-Bank-Signature: $signature" \
+  --data-binary @settlement.csv \
   http://127.0.0.1:8080/settlement-files
 ```
+
+The bank signs the exact bytes of the file with Ed25519 and returns the signature
+in `X-Bank-Signature`. The ledger checks it before reading any row. The operator
+token shows who uploaded the file, and the signature shows that it came from the
+bank unchanged.
+
+| Upload | Result |
+| --- | --- |
+| Signed by the bank and unchanged | `200` with a result for each row |
+| Edited, or signed with another key | `422`. No row is applied. |
+| No signature | `400`. No row is applied. |
+| The ledger has no bank public key | `503`. No row is applied. |
+
+A signature cannot catch a mistake made by the bank itself, and it does not help
+if the bank’s private key is stolen. The key pair in `compose.yaml` is public and
+exists only for the simulator.
 
 An unquoted UTF-8 CSV of up to 1 MiB uses these columns.
 
@@ -329,7 +357,7 @@ applying its row. Unknown references, mismatched amounts, and conflicting rows
 are saved in `settlement_conflicts`. Uploads record the operator who sent them.
 A payment missing from the file keeps its current state.
 
-A wrong `DECLINED` row could refund a payment that the bank credited. A second
+Even a signed file can be wrong. A wrong `DECLINED` row could refund a payment that the bank credited. A second
 operator with the `APPROVE` role must therefore approve each one. The operator
 who uploaded the file gets `403`, whatever their roles.
 
@@ -356,7 +384,7 @@ curl --fail-with-body -X POST -H 'X-Operator-Token: idempledgr-local-reviewer' \
   http://127.0.0.1:8080/review/conflicts/<id>/resolution
 ```
 
-## Step 7 · Demo screen, metrics, and load test
+## Step 7 · App, metrics, and load test
 
 `GET /invariants` compares current funds and ledger postings with recorded
 opening balances. A finished payment cannot change, so the ledger verifies it
@@ -370,14 +398,14 @@ the balance. Other clients receive `404`.
 `GET /review` uses the same `X-Operator-Token` as the settlement upload. It shows
 overdue `UNKNOWN` payments and their latest replies, plus saved conflicts and
 the operator who uploaded a conflicting file. It also lists declines that wait
-for a second operator. The demo page shows this evidence under **Needs review** when items exist.
+for a second operator. The reviewer’s **Approvals** page shows this evidence.
 
 ```sh
 curl -fsS -H 'X-Operator-Token: idempledgr-local-operator' http://127.0.0.1:8080/review
 ```
 
 The demo keeps the same idempotency key across a page reload when the first
-submission gets no definite answer. **Retry same key** reuses that request.
+submission gets no definite answer. **Try again safely** reuses that request.
 
 Grafana shows the number of unknown payments, the age of the oldest unknown
 payment, overdue payments, invariant violations, accepted payments per second,

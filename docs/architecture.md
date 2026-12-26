@@ -53,8 +53,9 @@ the web interfaces on localhost and keeps PostgreSQL on the Compose network.
    Silence keeps the money held and schedules another check. An expired
    claim cannot overwrite a newer worker’s result.
 5. A settlement CSV gives the ledger another way to apply a final answer. An
-   operator submits it with `X-Operator-Token`. The ledger records the named
-   operator and file digest. A `CREDITED` row and its posting commit in one
+   operator submits it with `X-Operator-Token` and the bank’s Ed25519 signature.
+   The ledger has only the public key and refuses the whole file unless these
+   exact bytes were signed. It then records the named operator and file digest. A `CREDITED` row and its posting commit in one
    transaction. A `DECLINED` row waits for a second operator. The importer
    records contradictory rows as evidence.
 
@@ -64,6 +65,15 @@ shrinks. It checks the queue four times a second, so a burst can pass the limit
 slightly.
 `FOR UPDATE SKIP LOCKED` lets them claim different rows. Claim leases let work
 resume after a process stops, and the claim checks protect against stale results.
+
+## The demo app
+
+The app is plain HTML, CSS, and JavaScript served by the ledger in demo mode.
+`POST /demo/session` checks a password and returns the API token of the customer,
+operator, or reviewer. Every later call carries that token, so the server enforces
+the roles and the pages only hide what a user cannot do. `/demo/wallet` returns
+one customer account. `/demo/bank-file` downloads the bank’s signed file directly
+from the bank, not through the live link that the demo can break.
 
 ## The demo comparison
 
@@ -79,8 +89,9 @@ does not finish, the page shows no result.
 Each named operator has a token and a set of roles: `REVIEW`, `UPLOAD`,
 `APPROVE`, and `CLIENTS`. `GET /review` needs `REVIEW`. It shows overdue `UNKNOWN`
 payments, recent bank replies, declines waiting for approval, and open rows from
-`settlement_conflicts`. The demo also shows that evidence under **Needs review**.
+`settlement_conflicts`. The reviewer’s **Approvals** page shows it.
 
+A signature proves where a file came from, not that the bank made no mistake.
 A `DECLINED` file row never refunds by itself. A different operator must approve
 it, and PostgreSQL also rejects a row approved by its own uploader. The ledger
 asks the bank again first and refunds only on a live `DECLINED`. A live

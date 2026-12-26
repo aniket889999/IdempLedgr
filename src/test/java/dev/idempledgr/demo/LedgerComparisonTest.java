@@ -5,12 +5,15 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
 import dev.idempledgr.IdempLedgrApplication;
 import dev.idempledgr.client.TestClients;
+import dev.idempledgrbank.BankCreditStore;
 import dev.idempledgrbank.BankSimulatorApplication;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -30,6 +33,7 @@ import static org.awaitility.Awaitility.await;
 
 @Testcontainers
 class LedgerComparisonTest {
+    private static final String CUSTOMER = "Bearer idempledgr-local-client";
     private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
 
     @Container
@@ -72,14 +76,14 @@ class LedgerComparisonTest {
 
     @Test
     void onlyTheLedgerThatRefundsOnTimeoutPaysTwiceWhenBankRepliesAreLost() throws Exception {
-        assertThat(send("GET", "/demo/comparison", null).path("phase").stringValue()).isEqualTo("READY");
-        assertThat(send("POST", "/demo/comparison", null).path("phase").stringValue()).isEqualTo("REPLIES_LOST");
-        assertThat(exchange("POST", "/demo/comparison", null).statusCode()).isEqualTo(409);
+        assertThat(send("GET", "/demo/comparison", CUSTOMER).path("phase").stringValue()).isEqualTo("READY");
+        assertThat(send("POST", "/demo/comparison", CUSTOMER).path("phase").stringValue()).isEqualTo("REPLIES_LOST");
+        assertThat(exchange("POST", "/demo/comparison", CUSTOMER).statusCode()).isEqualTo(409);
 
         await().atMost(Duration.ofSeconds(40)).pollInterval(Duration.ofMillis(200)).untilAsserted(() ->
-                assertThat(send("GET", "/demo/comparison", null).path("phase").stringValue()).isEqualTo("DONE"));
+                assertThat(send("GET", "/demo/comparison", CUSTOMER).path("phase").stringValue()).isEqualTo("DONE"));
 
-        JsonNode report = send("GET", "/demo/comparison", null);
+        JsonNode report = send("GET", "/demo/comparison", CUSTOMER);
         JsonNode simple = report.path("simpleLedger");
         assertThat(simple.path("refunded").intValue()).isEqualTo(20);
         assertThat(simple.path("refundedButCredited").intValue()).isEqualTo(20);
@@ -93,15 +97,33 @@ class LedgerComparisonTest {
         assertThat(bank.getBean(JdbcClient.class).sql("""
                 SELECT COUNT(*) FROM bank_simulator.credit_results WHERE outcome = 'CREDITED'
                 """).query(Long.class).single()).isEqualTo(40);
+        // The simple ledger's credits do not belong in IdempLedgr's settlement file.
+        assertThat(bank.getBean(BankCreditStore.class).settlementLines(LocalDate.now(ZoneOffset.UTC))).hasSize(20);
 
         assertStoryExplainsTheWait();
+
+        for (String mode : List.of("REPLIES_LOST", "OFFLINE", "ONLINE")) {
+            assertThat(changeBankLink(mode)).isEqualTo(mode);
+            assertThat(send("GET", "/demo/bank-link", CUSTOMER).path("mode").stringValue()).isEqualTo(mode);
+            assertThat(exchange("POST", "/demo/comparison", null).statusCode()).isEqualTo(401);
+        }
+    }
+
+    private String changeBankLink(String mode) throws Exception {
+        HttpResponse<String> response = HTTP.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:"
+                        + ledger.getEnvironment().getRequiredProperty("local.server.port") + "/demo/bank-link"))
+                .header("Authorization", CUSTOMER).header("Content-Type", "application/json")
+                .PUT(HttpRequest.BodyPublishers.ofString("{\"mode\":\"" + mode + "\"}")).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+        return ledger.getBean(ObjectMapper.class).readTree(response.body()).path("mode").stringValue();
     }
 
     private void assertStoryExplainsTheWait() throws Exception {
         JdbcClient jdbc = ledger.getBean(JdbcClient.class);
         UUID payment = jdbc.sql("SELECT id FROM payments WHERE recipient_reference = 'comparison-demo' LIMIT 1")
                 .query(UUID.class).single();
-        JsonNode story = send("GET", "/payments/" + payment + "/story", "Bearer idempledgr-local-client");
+        JsonNode story = send("GET", "/payments/" + payment + "/story", CUSTOMER);
         assertThat(story.path("headline").stringValue()).isEqualTo("Paid. The receiver has the money.");
         List<String> steps = new ArrayList<>();
         story.path("steps").forEach(step -> steps.add(step.path("text").stringValue()));
