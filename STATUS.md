@@ -1,0 +1,55 @@
+# Project status
+
+Last updated 26 December 2026. The banks, network, and money are simulated.
+
+## Done
+
+| Work | Where |
+| --- | --- |
+| Payment ledger with retries, bank files, operator approval, and the web app | [README](README.md) |
+| Two simulated banks and a switch, with crash recovery | [`interbank`](src/main/java/dev/idempledgr/interbank) |
+| A timeout becomes unknown, and late credits are refused | [`PaymentSwitch.java`](src/main/java/dev/idempledgr/interbank/PaymentSwitch.java), [`Bank.java`](src/main/java/dev/idempledgr/interbank/Bank.java) |
+| RBI refund deadlines, then ₹100 a day | [`RefundDeadline.java`](src/main/java/dev/idempledgr/interbank/RefundDeadline.java) |
+| Live failure demo in the browser | `./run.sh demo` |
+| Maven build, JUnit 5 tests, and GitHub Actions | [`ci.yml`](.github/workflows/ci.yml) |
+
+The [evidence page](docs/evidence.md) has the measured results: 94 tests, 1,000
+chaos runs, and both TLA+ models.
+
+## Left
+
+All of this is for the interbank module. The main ledger already has retry backoff,
+a limit on waiting payments, and a k6 load test.
+
+| Task | Who | Status |
+| --- | --- | --- |
+| 4. Exponential retries and a request limit per bank. Today the gap is fixed at 5 seconds, which gave 51,839 retries for one payment in a simulated three-day outage. | ChatGPT | Not started |
+| 6. Performance benchmark in real time | ChatGPT | Not started |
+| 7. Drunix record of final results | ChatGPT | Not started |
+| 8. Resume bullets from measured numbers. The build, tests, and GitHub Actions parts are done. | ChatGPT | Bullets not started |
+| Review and merge each branch | Aniket | Ongoing |
+| Record the demo video | Aniket | Not started |
+
+Tasks 4 and 7 connect through `RetryPolicy` and `FinalityListener`.
+
+## Run everything
+
+You need Java 25. The app and `./mvnw test` also need Docker.
+
+| Command | What it does |
+| --- | --- |
+| `docker compose up --build --wait` | The main app at http://localhost:8080 |
+| `./run.sh demo` | The interbank demo at http://localhost:8090 |
+| `./mvnw test` | All 94 tests |
+| `./run.sh test` | Only the 24 interbank tests |
+| `./run.sh chaos 1000` | 1,000 random failure runs |
+| `./run.sh model` | The interbank TLA+ checks |
+| `./check-model.sh` | The main ledger’s TLA+ checks |
+
+## Rules for every change
+
+1. A timeout never causes a refund.
+2. The interbank journal is written before any reply.
+3. Only `Bank.java` moves money between the simulated banks, and only
+   `LedgerPostings.java` moves money in the main ledger.
+4. All tests, chaos runs, and model checks must pass before a merge.
