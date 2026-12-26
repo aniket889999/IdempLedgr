@@ -73,7 +73,7 @@ class PaymentApiTest {
     @Test
     void oneHundredConcurrentRetriesDebitOnceAndReturnOnePaymentId() throws Exception {
         UUID client = UUID.randomUUID();
-        UUID sender = openAccount(100L);
+        UUID sender = openAccount(client, 100L);
         HttpRequest retry = paymentRequest(client, "same-payment", sender, "100");
         List<HttpRequest> requests = IntStream.range(0, 100).mapToObj(index -> retry).toList();
 
@@ -93,7 +93,7 @@ class PaymentApiTest {
         UUID client = UUID.randomUUID();
         long openingBalance = 1_003L;
         long amount = 20L;
-        List<UUID> senders = IntStream.range(0, 10).mapToObj(index -> openAccount(openingBalance)).toList();
+        List<UUID> senders = IntStream.range(0, 10).mapToObj(index -> openAccount(client, openingBalance)).toList();
         List<HttpRequest> requests = IntStream.range(0, 1_000)
                 .mapToObj(index -> paymentRequest(client, "race-" + index,
                         senders.get(index % senders.size()), Long.toString(amount)))
@@ -132,7 +132,7 @@ class PaymentApiTest {
     @Test
     void sameKeyWithDifferentAmountReturns422WithoutMovingMoneyAgain() throws Exception {
         UUID client = UUID.randomUUID();
-        UUID sender = openAccount(100L);
+        UUID sender = openAccount(client, 100L);
         HttpResponse<String> original = send(paymentRequest(client, "edit-amount", sender, "30"));
         assertThat(original.statusCode()).as(original.body()).isEqualTo(201);
 
@@ -147,8 +147,8 @@ class PaymentApiTest {
     @Test
     void concurrentDifferentRequestsThatShareAKeyProduceOnlyOnePayment() throws Exception {
         UUID client = UUID.randomUUID();
-        UUID firstSender = openAccount(100L);
-        UUID secondSender = openAccount(100L);
+        UUID firstSender = openAccount(client, 100L);
+        UUID secondSender = openAccount(client, 100L);
         List<HttpResponse<String>> responses = sendConcurrently(List.of(
                 paymentRequest(client, "racing-key", firstSender, "30"),
                 paymentRequest(client, "racing-key", secondSender, "30")));
@@ -165,9 +165,10 @@ class PaymentApiTest {
     void anotherClientCanUseTheSameKeyButCannotReadTheFirstClientsPayment() throws Exception {
         UUID firstClient = UUID.randomUUID();
         UUID secondClient = UUID.randomUUID();
-        UUID sender = openAccount(100L);
-        HttpResponse<String> first = send(paymentRequest(firstClient, "key", sender, "20"));
-        HttpResponse<String> second = send(paymentRequest(secondClient, "key", sender, "20"));
+        UUID firstSender = openAccount(firstClient, 100L);
+        UUID secondSender = openAccount(secondClient, 100L);
+        HttpResponse<String> first = send(paymentRequest(firstClient, "key", firstSender, "20"));
+        HttpResponse<String> second = send(paymentRequest(secondClient, "key", secondSender, "20"));
         assertThat(first.statusCode()).as(first.body()).isEqualTo(201);
         assertThat(second.statusCode()).as(second.body()).isEqualTo(201);
         assertThat(body(first).get("id").asText()).isNotEqualTo(body(second).get("id").asText());
@@ -187,9 +188,25 @@ class PaymentApiTest {
     }
 
     @Test
+    void aClientCannotDebitOrReadAnotherClientsAccount() throws Exception {
+        UUID owner = UUID.randomUUID();
+        UUID stranger = UUID.randomUUID();
+        UUID sender = openAccount(owner, 100L);
+
+        HttpResponse<String> theft = send(paymentRequest(stranger, "theft", sender, "20"));
+
+        assertThat(theft.statusCode()).as(theft.body()).isEqualTo(404);
+        assertThat(balance(sender)).isEqualTo(100L);
+        assertFootprint(stranger, 0);
+        assertThat(send(getRequest(stranger, "/accounts/" + sender + "/entries")).statusCode()).isEqualTo(404);
+        assertThat(send(getRequest(owner, "/accounts/" + sender + "/entries")).statusCode()).isEqualTo(200);
+        assertThat(send(paymentRequest(owner, "theft", sender, "20")).statusCode()).isEqualTo(201);
+    }
+
+    @Test
     void rejectedRequestCreatesNoPaymentAndLeavesTheKeyAvailable() throws Exception {
         UUID client = UUID.randomUUID();
-        UUID sender = openAccount(10L);
+        UUID sender = openAccount(client, 10L);
         HttpResponse<String> rejected = send(paymentRequest(client, "insufficient", sender, "11"));
 
         assertThat(rejected.statusCode()).as(rejected.body()).isEqualTo(422);
@@ -204,7 +221,7 @@ class PaymentApiTest {
     @Test
     void aValidWholeAmountAboveAnIntegerFitsInTheApiAndLedger() throws Exception {
         UUID client = UUID.randomUUID();
-        UUID sender = openAccount(5_000_000_100L);
+        UUID sender = openAccount(client, 5_000_000_100L);
         HttpResponse<String> response = send(paymentRequest(client, "bigint", sender, "2500000000"));
 
         assertThat(response.statusCode()).as(response.body()).isEqualTo(201);
@@ -216,7 +233,7 @@ class PaymentApiTest {
     @Test
     void missingIdempotencyKeyIsRejectedBeforeMoneyMoves() throws Exception {
         UUID client = UUID.randomUUID();
-        UUID sender = openAccount(100L);
+        UUID sender = openAccount(client, 100L);
         HttpRequest request = request(client, "/payments")
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(paymentJson(sender, "20")))
@@ -230,7 +247,7 @@ class PaymentApiTest {
     @Test
     void duplicateAmountFieldIsRejectedBeforeMoneyMoves() throws Exception {
         UUID client = UUID.randomUUID();
-        UUID sender = openAccount(100L);
+        UUID sender = openAccount(client, 100L);
         String payload = """
                 {"senderAccountId":"%s","recipientReference":"demo-receiver","amountPaise":20,"amountPaise":30}
                 """.formatted(sender);
@@ -249,7 +266,7 @@ class PaymentApiTest {
     @ValueSource(strings = {"1.5", "1.0", "\"20\"", "0", "-1", "9223372036854775808", "null"})
     void invalidAmountIsRejectedBeforeMoneyMoves(String amount) throws Exception {
         UUID client = UUID.randomUUID();
-        UUID sender = openAccount(100L);
+        UUID sender = openAccount(client, 100L);
         HttpResponse<String> response = send(paymentRequest(client, "invalid-amount", sender, amount));
 
         assertThat(response.statusCode()).as(response.body()).isEqualTo(400);
@@ -321,10 +338,10 @@ class PaymentApiTest {
         return json.readTree(response.body());
     }
 
-    private UUID openAccount(long balance) {
+    private UUID openAccount(UUID client, long balance) {
         UUID id = UUID.randomUUID();
-        jdbc.sql("INSERT INTO accounts (id, kind, balance_paise) VALUES (:id, 'CUSTOMER', :balance)")
-                .param("id", id).param("balance", balance).update();
+        jdbc.sql("INSERT INTO accounts (id, kind, balance_paise, owner_client_id) VALUES (:id, 'CUSTOMER', :balance, :client)")
+                .param("id", id).param("balance", balance).param("client", client).update();
         return id;
     }
 

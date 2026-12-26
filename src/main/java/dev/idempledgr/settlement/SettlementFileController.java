@@ -4,6 +4,8 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -13,10 +15,12 @@ import java.util.UUID;
 import dev.idempledgr.bank.BankProtocol;
 import dev.idempledgr.bank.BankProtocol.Outcome;
 import dev.idempledgr.bank.BankProtocol.SettlementLine;
+import dev.idempledgr.operator.Operators;
 import dev.idempledgr.settlement.SettlementImporter.Result;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -25,18 +29,23 @@ class SettlementFileController {
     private static final int MAX_FILE_BYTES = 1_048_576;
 
     private final SettlementImporter importer;
+    private final Operators operators;
 
-    SettlementFileController(SettlementImporter importer) {
+    SettlementFileController(SettlementImporter importer, Operators operators) {
         this.importer = importer;
+        this.operators = operators;
     }
 
     @PostMapping(value = "/settlement-files", consumes = "text/csv")
-    ImportReport importFile(HttpServletRequest request) throws IOException {
+    ImportReport importFile(@RequestHeader(name = Operators.HEADER, required = false) String token,
+                            HttpServletRequest request) throws IOException {
+        String operator = operators.require(token);
         byte[] bytes = request.getInputStream().readNBytes(MAX_FILE_BYTES + 1);
         if (bytes.length > MAX_FILE_BYTES) {
             throw new ResponseStatusException(HttpStatus.CONTENT_TOO_LARGE, "Settlement CSV must be at most 1 MiB");
         }
         List<NumberedLine> parsed = parse(bytes);
+        UUID uploadId = importer.recordUpload(operator, sha256(bytes));
 
         List<RowResult> results = new ArrayList<>(parsed.size());
         int resolved = 0;
@@ -44,7 +53,7 @@ class SettlementFileController {
         int duplicates = 0;
         int rejected = 0;
         for (NumberedLine row : parsed) {
-            Result result = importer.importLine(row.line());
+            Result result = importer.importLine(row.line(), uploadId);
             results.add(new RowResult(row.number(), row.line().bankReference(), result));
             switch (result) {
                 case RESOLVED -> resolved++;
@@ -54,6 +63,14 @@ class SettlementFileController {
             }
         }
         return new ImportReport(parsed.size(), resolved, alreadyFinal, duplicates, rejected, results);
+    }
+
+    private static byte[] sha256(byte[] bytes) {
+        try {
+            return MessageDigest.getInstance("SHA-256").digest(bytes);
+        } catch (NoSuchAlgorithmException error) {
+            throw new IllegalStateException("Java must provide SHA-256", error);
+        }
     }
 
     private List<NumberedLine> parse(byte[] bytes) {

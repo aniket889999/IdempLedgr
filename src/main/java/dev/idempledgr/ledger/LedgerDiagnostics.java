@@ -65,7 +65,9 @@ public class LedgerDiagnostics {
                         WHERE pp.holds IS DISTINCT FROM 1 OR o.id IS NULL
                            OR pp.settlements IS DISTINCT FROM CASE WHEN p.state = 'PAID' THEN 1 ELSE 0 END
                            OR pp.refunds IS DISTINCT FROM CASE WHEN p.state = 'REFUNDED' THEN 1 ELSE 0 END
-                       ) AS incomplete_payments
+                       ) AS incomplete_payments,
+                       (SELECT COUNT(DISTINCT bank_reference) FROM settlement_conflicts
+                        WHERE reason IN ('FINAL_ANSWER_CONFLICT', 'STORED_LINE_CONFLICT')) AS bank_conflicts
                 FROM balances b
                 """)
                 .query(LedgerDiagnostics::mapSnapshot)
@@ -92,11 +94,12 @@ public class LedgerDiagnostics {
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    public Optional<AccountStatement> statement(UUID accountId) {
+    public Optional<AccountStatement> statement(UUID clientId, UUID accountId) {
         return jdbc.sql("""
-                SELECT balance_paise FROM accounts WHERE id = :id AND kind = 'CUSTOMER'
+                SELECT balance_paise FROM accounts WHERE id = :id AND kind = 'CUSTOMER' AND owner_client_id = :client
                 """)
                 .param("id", accountId)
+                .param("client", clientId)
                 .query(Long.class).optional()
                 .map(balance -> new AccountStatement(accountId, balance.toString(), entries(accountId)));
     }
@@ -126,7 +129,9 @@ public class LedgerDiagnostics {
                 new Rule("NoNegativeBalance", row.getLong("negative")),
                 new Rule("NeverPaidAndRefunded", row.getLong("paid_and_refunded")),
                 new Rule("BalanceMatchesLedger", row.getLong("balance_mismatches")),
-                new Rule("CompletePaymentPostings", row.getLong("incomplete_payments")));
+                new Rule("CompletePaymentPostings", row.getLong("incomplete_payments")),
+                // The bank's final answer contradicts money the ledger already moved.
+                new Rule("BankAnswerConflict", row.getLong("bank_conflicts")));
         long violations = rules.stream().mapToLong(Rule::violations).sum();
         return new Snapshot(opening.toPlainString(), customers.toPlainString(), inTransit.toPlainString(),
                 settlement.toPlainString(), total.toPlainString(), violations == 0, violations, rules);
