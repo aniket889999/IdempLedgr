@@ -18,6 +18,8 @@ import dev.idempledgr.operator.Operators;
 import dev.idempledgr.operator.Operators.Role;
 import dev.idempledgr.settlement.SettlementImporter.Result;
 import jakarta.servlet.http.HttpServletRequest;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -27,25 +29,36 @@ import org.springframework.web.server.ResponseStatusException;
 
 @RestController
 class SettlementFileController {
+    private static final Logger LOG = LoggerFactory.getLogger(SettlementFileController.class);
     private static final int MAX_FILE_BYTES = 1_048_576;
 
     private final SettlementImporter importer;
     private final Operators operators;
+    private final BankSignature bankSignature;
     private final DeclineApprovals declines;
 
-    SettlementFileController(SettlementImporter importer, Operators operators, DeclineApprovals declines) {
+    SettlementFileController(SettlementImporter importer, Operators operators, BankSignature bankSignature,
+                             DeclineApprovals declines) {
         this.importer = importer;
         this.operators = operators;
+        this.bankSignature = bankSignature;
         this.declines = declines;
     }
 
     @PostMapping(value = "/settlement-files", consumes = "text/csv")
     ImportReport importFile(@RequestHeader(name = Operators.HEADER, required = false) String token,
+                            @RequestHeader(name = BankProtocol.SETTLEMENT_SIGNATURE_HEADER, required = false) String signature,
                             HttpServletRequest request) throws IOException {
         String operator = operators.require(token, Role.UPLOAD);
         byte[] bytes = request.getInputStream().readNBytes(MAX_FILE_BYTES + 1);
         if (bytes.length > MAX_FILE_BYTES) {
             throw new ResponseStatusException(HttpStatus.CONTENT_TOO_LARGE, "Settlement CSV must be at most 1 MiB");
+        }
+        try {
+            bankSignature.require(signature, bytes);
+        } catch (ResponseStatusException refused) {
+            LOG.warn("Refused a settlement file from operator {}: {}", operator, refused.getReason());
+            throw refused;
         }
         List<NumberedLine> parsed = parse(bytes);
         UUID uploadId = importer.recordUpload(operator, Digests.sha256(bytes));

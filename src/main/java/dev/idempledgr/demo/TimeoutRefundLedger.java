@@ -5,6 +5,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 import dev.idempledgr.bank.BankClient;
+import dev.idempledgr.bank.BankProtocol;
 import dev.idempledgr.bank.BankProtocol.Credit;
 import dev.idempledgr.bank.BankProtocol.Outcome;
 
@@ -24,7 +25,7 @@ final class TimeoutRefundLedger {
 
     void pay(UUID reference, long amountPaise) throws InterruptedException {
         payments.put(reference, State.SENDING);
-        Outcome outcome = bank.sendCredit(new Credit(reference, "simple-ledger-demo", amountPaise)).outcome();
+        Outcome outcome = bank.sendCredit(new Credit(reference, BankProtocol.SIMPLE_LEDGER_RECIPIENT, amountPaise)).outcome();
         payments.put(reference, outcome == Outcome.CREDITED ? State.PAID : State.REFUNDED);
     }
 
