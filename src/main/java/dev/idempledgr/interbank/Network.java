@@ -5,6 +5,7 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.function.Consumer;
 
 /** Unreliable network: loses, delays, reorders and repeats messages. */
 public final class Network {
@@ -18,6 +19,7 @@ public final class Network {
     private final Map<String, Node> nodes = new HashMap<>();
     private final Set<String> offline = new HashSet<>();
     private final Map<Msg.Type, Armed> armed = new HashMap<>();
+    private Consumer<String> onReconnect = node -> {};
 
     private double dropRate, duplicateRate;
     private long minDelayMs = 200, maxDelayMs = 200;
@@ -36,8 +38,11 @@ public final class Network {
 
     /** Cut a node off from everyone, or reconnect it. */
     public void setOffline(String node, boolean isOffline) {
-        if (isOffline) offline.add(node); else offline.remove(node);
+        if (isOffline) offline.add(node);
+        else if (offline.remove(node)) onReconnect.accept(node);
     }
+
+    void onReconnect(Consumer<String> listener) { onReconnect = listener; }
 
     public boolean isOffline(String node) { return offline.contains(node); }
 

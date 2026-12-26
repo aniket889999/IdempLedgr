@@ -18,7 +18,7 @@ public final class Chaos {
 
     public static Result run(long seed, int payments, boolean unsafe) {
         Random r = new Random(seed);
-        var config = new PaymentSwitch.Config(1_000, 60_000, RetryPolicy.fixed(20_000), FinalityListener.NONE);
+        var config = new PaymentSwitch.Config(1_000, 60_000, RetryPolicy.exponential(20_000, 300_000, seed), FinalityListener.NONE);
         World w = new World(seed, START, false, name -> Journal.inMemory(), config);
         w.sw.setUnsafeRefunds(unsafe);
         for (Bank b : w.banks()) for (int i = 0; i < 4; i++) b.openAccount("user" + i, 1_000_00);

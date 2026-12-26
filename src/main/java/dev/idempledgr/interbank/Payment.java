@@ -17,6 +17,7 @@ public final class Payment {
     State state = State.DEBIT_PENDING;
     long changedAtMs, compensation;
     int attempt;
+    boolean sentInState;
     /** Changes with every timer, so an old timer can tell it is stale. */
     long timer;
 
