@@ -55,7 +55,7 @@ the web interfaces on localhost and keeps PostgreSQL on the Compose network.
 | State | Where the money is |
 | --- | --- |
 | `PENDING` | Held in transit while the outbox worker sends the credit. |
-| `UNKNOWN` | Still held while the ledger waits for a final bank answer. After 24 hours it is flagged for review and polling continues. |
+| `UNKNOWN` | Still held while the ledger waits for a final bank answer. The 24-hour review timer flags the payment for review and polling continues. |
 | `PAID` | Moved to settlement after a final bank credit. |
 | `REFUNDED` | Returned to the sender after a final bank decline. |
 
@@ -73,7 +73,10 @@ when it applies the final answer.
   credit arriving after the sender was refunded.
 - JUnit tests exercise real PostgreSQL through Testcontainers. They cover
   concurrent retries, lost replies, restarts, recovery, and settlement imports.
-- The [k6 run](../load/results.md) measures payment acceptance latency and
-  checks conservation after 1,000 payments on the recorded hardware.
+- The hard-crash tests force-kill a separate ledger process during a burst and
+  after a bank credit. A restarted ledger recovers the acknowledged payments.
+- k6 measures payment acceptance and settlement and checks conservation after
+  1,000 payments. The evidence page records the hardware and measured results.
 
-See the [README](../README.md#run-the-demo) to start the stack or watch the demo.
+See the [evidence page](evidence.md) for the model-to-code comparison and
+[README](../README.md#run-the-demo) to start the stack or watch the demo.

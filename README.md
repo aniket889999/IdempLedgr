@@ -21,11 +21,11 @@ docker compose up --build --wait
 Try **Pay** and **Retry same key**. Check that the payment ID and sender balance
 stay the same after the retry. Select **Run 1,000 payments** and watch the total
 funds stay constant. Then select **Disconnect bank** and **Pay**. Wait for
-`UNKNOWN` and the 24-hour review countdown. Select **Reconnect bank** and watch
+`UNKNOWN` and the 24-hour review timer. Select **Reconnect bank** and watch
 the same payment become `PAID`.
 
-See the [architecture page](docs/architecture.md) and the
-[short demo video](docs/idempledgr-demo.mp4).
+See the [architecture page](docs/architecture.md), [test and model evidence](docs/evidence.md),
+and the [short demo video](docs/idempledgr-demo.mp4).
 
 Run the included k6 load test with the bank link online. Run it and the browser
 burst separately because each checks the ledger totals around its own batch.
@@ -49,6 +49,9 @@ project root. GitHub Actions runs these checks on pushes and pull requests.
 ./check-model.sh
 ./mvnw test
 ```
+
+Use `./mvnw -Dtest=HardCrashRecoveryTest test` to run the two cases that kill the
+ledger as a separate Java process and restart it against the same database.
 
 ## Step 1 · TLA+ model
 
@@ -275,12 +278,15 @@ payment, overdue payments, invariant violations, accepted payments per second,
 and p95 latency.
 
 The benchmark sends 1,000 payments across ten synthetic accounts with 20 virtual
-users. The script checks that every payment is accepted and that the total funds
-and ledger invariants hold after the run. The p95 is the duration of the payment
-POST, which acknowledges the ledger commit.
+users. The script checks that each payment is accepted and becomes `PAID` and
+that the ledger remains healthy. Each virtual user polls its own accepted payments
+for up to 30 seconds after submitting its batch. The output reports the payment
+POST p95 and settlement times. Settlement time comes from the payment and its
+`SETTLE` posting timestamps in PostgreSQL.
 
-See the [recorded run](load/results.md) for the measured results and hardware.
+See [test and model evidence](docs/evidence.md) for measured results and the
+[original load run](load/results.md) for its earlier benchmark setup.
 
 ## AI disclosure
 
-See [AI_DISCLOSURE.md](AI_DISCLOSURE.md) for the files authored with AI assistance.
+See [AI_DISCLOSURE.md](AI_DISCLOSURE.md) for the project’s AI disclosure.
