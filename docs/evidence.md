@@ -148,6 +148,121 @@ unhealthy. The UI showed the conflict under **Needs review**. A second operator
 must now approve such a row, and the file needs the bank’s signature. The current
 [demo script](demo-script.md) shows a false `CREDITED` file being refused.
 
+## Interbank retry and benchmark evidence
+
+The same single-payment scenario cuts the payee bank link for three virtual
+days. The switch made 51,839 retries at a fixed five-second gap and 868 with
+seeded exponential backoff. Both runs stayed `CREDIT_UNKNOWN` during the
+outage. The bank confirmed the void after reconnection and permitted a
+refund. The default queue paces each bank to at most 100 requests per second
+and gives first debits and credits priority. A test held 1,000 payments and
+checked the limit before and after reconnection. All 1,000 resolved.
+
+`./run.sh bench` measures elapsed time with `System.nanoTime`. Each of five
+trials warms up with 100 payments and measures 500 sequential settlements using
+the normal `Journal.file` path. Each append calls `force(false)` before the
+record can take effect. The benchmark does not measure the virtual clock or
+the Spring Boot/PostgreSQL service.
+
+For replay, the simulator completes 100,000 payments in memory and exports
+their actual checksummed journal records to files as an untimed fixture. The
+benchmark warms the replay once, then measures five file opens and rebuilds.
+It verifies the reconstructed payment count and bank books after each timed
+interval. A separate probe times `force(false)` after writing a 128-byte
+record, with 100 warm-up calls and 1,000 timed calls in each trial.
+
+Measured on 26 December 2026 with an Apple M4, 10 cores, 16 GiB RAM,
+macOS 27.2.1, Oracle JDK 25.0.1+8-LTS-27, and an internal APFS solid-state disk.
+Each median and range summarizes five trials on this machine.
+
+| Real-time measurement | Median | Range |
+| --- | ---: | ---: |
+| Settled payments per second | 37.506 | 34.965–37.631 |
+| Payment p50 | 26.996 ms | 26.958–27.963 ms |
+| Payment p95 | 29.092 ms | 28.082–35.013 ms |
+| Payment p99 | 34.969 ms | 32.813–40.961 ms |
+| Open and rebuild journals for 100,000 payments | 995.416 ms | 918.303–2,126.881 ms |
+| Mean time for one `force(false)` after an append | 3.770 ms | 3.212–3.824 ms |
+
+`./run.sh chaos 1000` used seeds 1–1,000 and accepted 30,675 simulated payments.
+It ran 3,097 crash injections and 2,903 network outage injections. The
+network counted 15,574,002 lost packets and injected 2,169,360 duplicate
+packets. The banks blocked 6,610 repeated debit, credit, or refund postings.
+All runs finished with zero rule violations. The network counts include
+packets dropped during simulated outages and node crashes, and are separate
+from the count of duplicate money movements the banks blocked.
+
+**Group commit proposal.** Collect a bounded batch of journal records and call
+one disk sync for the batch. Keep the new state and replies private until that
+sync completes, then publish the effects in journal order. A failed sync must
+release no reply. Add process-kill tests before and after the batch sync and
+check that replays remain idempotent. This change needs approval before
+implementation.
+
+## Drunix finality evidence
+
+Five outbox tests use a fake chain. They cover an outage and catch-up, a lost
+acknowledgement and repeated announcement, a conflicting result saved for
+review, a restart with a full outbox, and a crash before the outbox has flushed.
+The last case rebuilds the missing outbox entry from the switch journal.
+
+The live rehearsal used the local Drunix sample at `8090e0c` with native host
+tools and the published Linux AMD64 peers. The bundled Java asset test failed
+to compile because its mock `close()` declares an exception the shim no
+longer allows. A separate minimal Java contract deployed to both organizations.
+The sample could not pull the configured Java image, and Docker reported
+`No such image` when it tried to start the generated chaincode image.
+The rehearsal used the public Fabric 2.5 Java runtime and built the images
+for the two sample peers explicitly.
+
+The first smoke transaction used a plain-text value. Both committing peers
+rejected it with `invalid input syntax for type json (SQLSTATE 22P02)`.
+The finality contract stores a JSON object with the result and evidence HMAC.
+The full payment evidence stays in the local journals.
+
+On a fresh sample channel, both committing peers committed block 9. The block
+decoded to the minimal Java contract's write of `{"value":"pong"}`. The lite
+peers timed out when the CLI waited for an event. The finality publisher checks
+the stored result from both lite peers before acknowledging the outbox record.
+A fake peer CLI run checked both read paths and the conflict exit code.
+
+The first deployment stopped at `checkcommitreadiness` with
+`dial tcp [::1]:7061: connect: connection refused`. Docker Desktop returned
+HTTP 500 and reported a full disk. After disk space recovered, the test resumed
+on the same channel. Both organizations approved and committed the finality
+contract with `AND('Org1MSP.peer','Org2MSP.peer')`.
+
+On 26 December 2026, both peers confirmed one simulated payment. The repeat
+submission preserved the first record. The conflicting `REFUNDED` result
+was rejected, and a fresh read still returned the same `SUCCESS` and HMAC.
+The outbox reported one published result and zero pending.
+
+```text
+Payment 1bab46d9-c505-4ee1-9e00-8e7b70ff7673:P1: SUCCESS. Durable outbox pending: 1
+Confirmed on both Drunix peers: {"result": "SUCCESS", "evidenceHash": "e5deeb8ad926bbca168889af4df7063e5eed7e931382906830381d0248393e5d"}
+Drain[published=1, pending=0, conflicts=0]
+Conflicting result exit: 3
+The on-chain record still reads SUCCESS with the original HMAC.
+```
+
+A separate run with the peer configuration missing settled locally and kept
+one pending outbox record. The `publish` command is manual in this prototype.
+
+## Final local checks
+
+All five commands exited `0` on `task-8-resume` on 26 December 2026.
+
+| Command | Result |
+| --- | --- |
+| `./mvnw test` | 103 tests, 0 failures, 0 errors, 0 skipped. The interbank module accounts for 33 tests. |
+| `./run.sh chaos 1000` | 1,000 runs completed correctly with 0 rule violations. |
+| `./run.sh model` | Model-checked 2,752,665 distinct safety states and 1,763 distinct liveness states. The unsafe variant violated `NeverPaidAndRefunded` as expected. |
+| `./check-model.sh` | Model-checked 10,692 distinct safe states. The broken variant violated `NeverPaidAndRefunded` as expected. |
+| `docker compose config --quiet` | Compose configuration validated. |
+
+The existing GitHub Actions workflow runs Maven `verify`, both model checks,
+the 1,000-run chaos command, and Compose validation.
+
 ## What this prototype does not do
 
 - It uses synthetic accounts and a simulated bank. It has no connection to a

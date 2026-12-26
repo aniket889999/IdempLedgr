@@ -17,11 +17,10 @@ Each ledger ran 20 payments of ₹35 with every bank reply lost. The simple ledg
 
 ### How I tested it
 
-- Model-checked 10,692 distinct states in TLA+.
-- Ran 94 tests with zero failures: 70 for the ledger and 24 for the interbank module.
-- Ran 1,000 random failure runs of the interbank module. Every payment ended correctly.
-- Accepted and settled 1,000 payments in a k6 run with zero HTTP failures.
-- Repeated the hard-crash tests five times. Both cases passed every time.
+- Ran 103 tests and model-checked both payment flows in TLA+.
+- Ran 1,000 failure simulations. The banks blocked 6,610 duplicate postings with zero rule violations.
+- Cut retries from 51,839 to 868 in the same simulated three-day bank outage.
+- Rebuilt journals for 100,000 payments in a median of 995.416 ms.
 
 ```mermaid
 flowchart LR
@@ -36,7 +35,7 @@ flowchart LR
 
 ### Honest limits
 
-The bank and money are simulated.<br>
+The banks and money are simulated.<br>
 IdempLedgr is a prototype.
 
 [Demo steps](#run-the-demo) · [Architecture](docs/architecture.md) · [Evidence](docs/evidence.md) · [AI disclosure](AI_DISCLOSURE.md)
@@ -466,10 +465,15 @@ with its own checksummed journals and never touches the PostgreSQL ledger.
 
 ```sh
 ./run.sh demo          # open http://localhost:8090
-./run.sh test          # 24 tests
+./run.sh test          # 33 interbank tests
 ./run.sh chaos 1000    # random crashes, outages, and lost messages
 ./run.sh model         # TLA+ checks
+./run.sh bench         # real time with file-backed journals
 ```
+
+The switch backs off and paces requests per bank. Five file-backed benchmark
+trials measured a median of 37.506 settlements per second and a payment p95
+of 29.092 ms on an Apple M4. See the [benchmark setup and results](docs/evidence.md#interbank-retry-and-benchmark-evidence).
 
 In the demo, select **Late success** and see the late credit refused. Then turn on
 **Unsafe mode** and try it again. The payee is paid, the payer is refunded, and
@@ -508,6 +512,59 @@ A late refund adds ₹100 a day after the deadline in RBI’s circular of 20 Sep
 | [`Bank.java`](src/main/java/dev/idempledgr/interbank/Bank.java) | Double-entry books, stored answers, and voids |
 | [`Audit.java`](src/main/java/dev/idempledgr/interbank/Audit.java) | Compares all the books |
 | [`Chaos.java`](src/main/java/dev/idempledgr/interbank/Chaos.java) | Random failure runs |
+
+### Optional Drunix finality record
+
+The interbank switch can queue each final result for a separate Drunix test
+network. The record ID combines a new run UUID with the payment number. The
+chain receives only that ID, the result, and an HMAC of the off-chain evidence.
+The outbox can replay after a restart. A chain outage leaves the result queued
+while the simulated payments continue. The contract accepts the same result
+again, preserves its first evidence hash, and rejects a contradictory result.
+
+Use the [official Drunix test-network guide](https://github.com/npci/drunix/blob/main/drunix-network/test-network/README.md)
+for the host prerequisites. Clone it outside this project and build its
+tools. Run `export IDEMPLEDGR_REPO="$PWD"` from this project before changing
+to the sample's `test-network` directory.
+
+If the sample cannot pull `npcioss/fabric-javaenv:2.5`, set
+`chaincode.java.runtime` to `hyperledger/fabric-javaenv:2.5` in the clone's
+`compose/docker/peercfg/core.yaml` before starting it.
+
+```sh
+export IDEMPLEDGR_DRUNIX_NETWORK="$PWD"
+./network.sh up createChannel -c mychannel
+./network.sh deployCC -c mychannel -ccn idempledgr-finality \
+  -ccp "$IDEMPLEDGR_REPO/drunix/chaincode-java" -ccl java \
+  -ccep "AND('Org1MSP.peer','Org2MSP.peer')"
+```
+
+If Docker reports a missing `dev-peer0...` image after deployment, build the
+two images from the installed Java distribution. This uses Fabric's public
+Java 2.5 runtime and the names expected by the Drunix sample peers.
+
+```sh
+CONTRACT_DIR="$IDEMPLEDGR_REPO/drunix/chaincode-java"
+bash "$IDEMPLEDGR_REPO/drunix/build-peer-images.sh" "$CONTRACT_DIR/build/install/idempledgr-finality"
+```
+
+Back in this project, use a fresh directory for each simulation and keep its
+same HMAC key and journals when restarting. The command to queue the result
+works with the chain offline. Run `publish` again after the chain recovers.
+
+```sh
+export IDEMPLEDGR_DRUNIX_HMAC_KEY="$(openssl rand -hex 32)"
+RUN_DIR=$(mktemp -d)
+./run.sh drunix queue "$RUN_DIR"
+./run.sh drunix publish "$RUN_DIR"
+```
+
+To read the chain record, set `RECORD_ID` to the full ID printed by `queue` and
+run `bash drunix/peer.sh get "$RECORD_ID"`. The sample requires both
+test-network organisations to endorse. The publisher confirms the saved result
+with both peers before marking it delivered. The chain records simulated final
+results and never initiates a payment. See the
+[local Drunix rehearsal](docs/evidence.md#drunix-finality-evidence).
 
 ## AI disclosure
 

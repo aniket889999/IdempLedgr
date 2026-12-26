@@ -33,6 +33,7 @@ public final class Bank implements Node {
     private Map<String, Entry> credits = new HashMap<>();
     private boolean up = true;
     private boolean crashAfterNextCommit;
+    private long duplicatesBlocked;
 
     public Bank(String name, Journal journal, Network network, Sim sim, EventLog log) {
         this.name = name;
@@ -74,10 +75,15 @@ public final class Bank implements Node {
                 crash();
                 return;
             }
-        } else if (m.type() == Type.CREDIT && result == Type.CREDIT_VOIDED) {
-            log.add(m.paymentId(), "guard", name + " refused a late credit: the payment was already voided");
-        } else if (m.type() == Type.CREDIT && result == Type.CREDITED) {
-            log.add(m.paymentId(), "guard", name + " saw a repeated credit and did not pay again");
+        } else {
+            if ((m.type() == Type.DEBIT && result == Type.DEBITED)
+                    || (m.type() == Type.CREDIT && result == Type.CREDITED)
+                    || (m.type() == Type.REVERSE && result == Type.REVERSED)) duplicatesBlocked++;
+            if (m.type() == Type.CREDIT && result == Type.CREDIT_VOIDED) {
+                log.add(m.paymentId(), "guard", name + " refused a late credit: the payment was already voided");
+            } else if (m.type() == Type.CREDIT && result == Type.CREDITED) {
+                log.add(m.paymentId(), "guard", name + " saw a repeated credit and did not pay again");
+            }
         }
         network.send(m.reply(result, side.get(m.paymentId()).compensation));
     }
@@ -176,4 +182,5 @@ public final class Bank implements Node {
     public Map<String, Entry> debits() { return Collections.unmodifiableMap(debits); }
     public Map<String, Entry> credits() { return Collections.unmodifiableMap(credits); }
     public long balance(String account) { return balances.getOrDefault(account, 0L); }
+    public long duplicatesBlocked() { return duplicatesBlocked; }
 }

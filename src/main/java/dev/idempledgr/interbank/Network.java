@@ -5,10 +5,12 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.function.Consumer;
 
 /** Unreliable network: loses, delays, reorders and repeats messages. */
 public final class Network {
     public enum Fault { DROP, DUPLICATE, DELAY }
+    public record Counts(long packetsLost, long duplicatePacketsInjected) {}
 
     private record Armed(Fault fault, long delayMs) {}
 
@@ -18,9 +20,11 @@ public final class Network {
     private final Map<String, Node> nodes = new HashMap<>();
     private final Set<String> offline = new HashSet<>();
     private final Map<Msg.Type, Armed> armed = new HashMap<>();
+    private Consumer<String> onReconnect = node -> {};
 
     private double dropRate, duplicateRate;
     private long minDelayMs = 200, maxDelayMs = 200;
+    private long packetsLost, duplicatePacketsInjected;
 
     public Network(Sim sim, long seed, EventLog log) {
         this.sim = sim;
@@ -36,8 +40,11 @@ public final class Network {
 
     /** Cut a node off from everyone, or reconnect it. */
     public void setOffline(String node, boolean isOffline) {
-        if (isOffline) offline.add(node); else offline.remove(node);
+        if (isOffline) offline.add(node);
+        else if (offline.remove(node)) onReconnect.accept(node);
     }
+
+    void onReconnect(Consumer<String> listener) { onReconnect = listener; }
 
     public boolean isOffline(String node) { return offline.contains(node); }
 
@@ -49,10 +56,14 @@ public final class Network {
     public void send(Msg m) {
         Armed a = armed.remove(m.type());
         if (a != null && a.fault == Fault.DROP) {
+            packetsLost++;
             log.add(m.paymentId(), "lost", m.type() + " from " + m.from() + " to " + m.to() + " was lost");
             return;
         }
-        if (random.nextDouble() < dropRate) return;
+        if (random.nextDouble() < dropRate) {
+            packetsLost++;
+            return;
+        }
         long extra = 0;
         if (a != null && a.fault == Fault.DELAY) {
             extra = a.delayMs;
@@ -60,10 +71,14 @@ public final class Network {
         }
         deliverAfter(extra + delay(), m);
         if (a != null && a.fault == Fault.DUPLICATE) {
+            duplicatePacketsInjected++;
             log.add(m.paymentId(), "twice", m.type() + " to " + m.to() + " was sent twice");
             deliverAfter(delay() + 400, m);
         }
-        if (random.nextDouble() < duplicateRate) deliverAfter(delay(), m);
+        if (random.nextDouble() < duplicateRate) {
+            duplicatePacketsInjected++;
+            deliverAfter(delay(), m);
+        }
     }
 
     private long delay() {
@@ -71,12 +86,18 @@ public final class Network {
     }
 
     private void deliverAfter(long ms, Msg m) {
-        if (cut(m)) return;
+        if (cut(m)) {
+            packetsLost++;
+            return;
+        }
         sim.after(ms, () -> {
             Node to = nodes.get(m.to());
             if (!cut(m) && to != null && to.isUp()) to.handle(m);
+            else packetsLost++;
         });
     }
 
     private boolean cut(Msg m) { return offline.contains(m.from()) || offline.contains(m.to()); }
+
+    public Counts counts() { return new Counts(packetsLost, duplicatePacketsInjected); }
 }

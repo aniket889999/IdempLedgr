@@ -67,6 +67,9 @@ final class InterbankTest {
             pay(w, "k1", 300_00);
             w.sim.runFor(10_000);
             books(w, 700_00, 300_00);
+            same(2L, w.network.counts().duplicatePacketsInjected());
+            same(1L, w.alpha.duplicatesBlocked());
+            same(1L, w.beta.duplicatesBlocked());
         });
         test("reply lost after payment: unknown first, then success", () -> {
             World w = world();

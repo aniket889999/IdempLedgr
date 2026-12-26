@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The interbank module. Needs Java 25, no Docker.
-# Usage: ./run.sh demo [port] | test | chaos [runs] [payments] [unsafe] | model
+# Usage: ./run.sh demo [port] | test | chaos [runs] [payments] [unsafe] | model | bench | drunix
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 
@@ -44,11 +44,13 @@ command="${1:-demo}"
 shift || true
 case "$command" in
     demo) run_class DemoServer "$@" ;;
-    test) ./mvnw -B -ntp -Dtest=InterbankTest test ;;
+    test) ./mvnw -B -ntp '-Dtest=dev.idempledgr.interbank.*Test' test ;;
     chaos) run_class Chaos "$@" ;;
     model) model ;;
+    bench) run_class Benchmark "$@" ;;
+    drunix) run_class Drunix "$@" ;;
     *)
-        printf 'Usage: ./run.sh demo [port] | test | chaos [runs] [payments] [unsafe] | model\n' >&2
+        printf 'Usage: ./run.sh demo [port] | test | chaos [runs] [payments] [unsafe] | model | bench | drunix queue|publish <run-directory>\n' >&2
         exit 2
         ;;
 esac

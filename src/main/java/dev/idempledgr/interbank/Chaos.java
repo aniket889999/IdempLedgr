@@ -7,7 +7,7 @@ import java.util.Random;
 /** Random payments under random failures. A failing seed can be replayed exactly. */
 public final class Chaos {
     public record Result(long seed, int payments, Map<Payment.State, Integer> outcomes, int crashes, int outages,
-                         boolean finished, Audit audit) {
+                         boolean finished, Audit audit, Network.Counts packets, long duplicatesBlocked) {
         public boolean ok() { return finished && audit.clean(); }
     }
 
@@ -18,7 +18,7 @@ public final class Chaos {
 
     public static Result run(long seed, int payments, boolean unsafe) {
         Random r = new Random(seed);
-        var config = new PaymentSwitch.Config(1_000, 60_000, RetryPolicy.fixed(20_000), FinalityListener.NONE);
+        var config = new PaymentSwitch.Config(1_000, 60_000, RetryPolicy.exponential(20_000, 300_000, seed), FinalityListener.NONE);
         World w = new World(seed, START, false, name -> Journal.inMemory(), config);
         w.sw.setUnsafeRefunds(unsafe);
         for (Bank b : w.banks()) for (int i = 0; i < 4; i++) b.openAccount("user" + i, 1_000_00);
@@ -62,7 +62,7 @@ public final class Chaos {
         while (w.sim.now() < START + 9 * DAY && w.sim.step()) {
             if (++steps % 20 == 0 && w.nodes().stream().allMatch(Node::isUp)) {
                 Audit a = w.audit();
-                if (!a.clean()) return new Result(seed, w.sw.payments().size(), outcomes(w), crashes[0], outages[0], w.sw.allFinal(), a);
+                if (!a.clean()) return result(w, seed, crashes[0], outages[0], a);
             }
         }
         // The world heals; everything must now finish.
@@ -70,7 +70,13 @@ public final class Chaos {
         for (Node n : w.nodes()) { n.restart(); w.network.setOffline(n.name(), false); }
         w.network.randomFaults(0, 0);
         w.sim.runFor(HOUR);
-        return new Result(seed, w.sw.payments().size(), outcomes(w), crashes[0], outages[0], w.sw.allFinal(), w.audit());
+        return result(w, seed, crashes[0], outages[0], w.audit());
+    }
+
+    private static Result result(World world, long seed, int crashes, int outages, Audit audit) {
+        long blocked = world.banks().stream().mapToLong(Bank::duplicatesBlocked).sum();
+        return new Result(seed, world.sw.payments().size(), outcomes(world), crashes, outages,
+                world.sw.allFinal(), audit, world.network.counts(), blocked);
     }
 
     private static Map<Payment.State, Integer> outcomes(World w) {
@@ -86,7 +92,7 @@ public final class Chaos {
         boolean unsafe = args.length > 2 && args[2].equals("unsafe");
         Map<Payment.State, Integer> total = new EnumMap<>(Payment.State.class);
         int bad = 0, payments = 0, crashes = 0, outages = 0;
-        long compensation = 0;
+        long compensation = 0, lost = 0, duplicatePackets = 0, blocked = 0, violations = 0;
         for (long seed = 1; seed <= runs; seed++) {
             Result r = run(seed, each, unsafe);
             r.outcomes.forEach((k, v) -> total.merge(k, v, Integer::sum));
@@ -94,10 +100,16 @@ public final class Chaos {
             crashes += r.crashes;
             outages += r.outages;
             compensation += r.audit.compensationPaid();
+            lost += r.packets.packetsLost();
+            duplicatePackets += r.packets.duplicatePacketsInjected();
+            blocked += r.duplicatesBlocked;
+            violations += r.audit.problems().size();
             if (!r.ok() && bad++ < 3) System.out.println("seed " + seed + " finished=" + r.finished + " " + r.audit.problems());
         }
         System.out.printf("%s: %d runs, %d payments, %d crashes, %d outages%n", unsafe ? "UNSAFE" : "SAFE", runs, payments, crashes, outages);
         System.out.println("outcomes " + total + ", compensation Rs " + compensation / 100);
+        System.out.printf("Seeds 1..%d: %d packets lost, %d duplicate packets injected, %d duplicate postings blocked, %d rule violations%n",
+                runs, lost, duplicatePackets, blocked, violations);
         System.out.println(bad == 0 ? "All runs correct" : bad + " runs broke the rules");
         if (bad > 0 && !unsafe) System.exit(1);
     }

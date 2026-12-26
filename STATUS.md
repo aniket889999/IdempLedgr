@@ -13,20 +13,20 @@ Last updated 26 December 2026. The banks, network, and money are simulated.
 | Live failure demo in the browser | `./run.sh demo` |
 | Maven build, JUnit 5 tests, and GitHub Actions | [`ci.yml`](.github/workflows/ci.yml) |
 
-The [evidence page](docs/evidence.md) has the measured results: 94 tests, 1,000
-chaos runs, and both TLA+ models.
+The [evidence page](docs/evidence.md) records 103 tests, 1,000 chaos runs,
+and both TLA+ model checks.
 
-## Left
+## Task tracking
 
 All of this is for the interbank module. The main ledger already has retry backoff,
 a limit on waiting payments, and a k6 load test.
 
 | Task | Who | Status |
 | --- | --- | --- |
-| 4. Exponential retries and a request limit per bank. Today the gap is fixed at 5 seconds, which gave 51,839 retries for one payment in a simulated three-day outage. | ChatGPT | Not started |
-| 6. Performance benchmark in real time | ChatGPT | Not started |
-| 7. Drunix record of final results | ChatGPT | Not started |
-| 8. Resume bullets from measured numbers. The build, tests, and GitHub Actions parts are done. | ChatGPT | Bullets not started |
+| 4. Exponential retries and a request limit per bank | ChatGPT | Done. A simulated three-day outage took 868 retries, down from 51,839. All 98 tests, 1,000 chaos runs, and both model checks passed. |
+| 6. Performance benchmark in real time | ChatGPT | Done. Five trials measured 37.506 settlements/s and a 995.416 ms median rebuild of 100,000 payments. All four checks passed, including the isolated Maven rerun. |
+| 7. Drunix record of final results | ChatGPT | Done. Five fake-chain tests passed. Both peers on the local Drunix sample confirmed one simulated payment. The chain accepted a repeat and rejected a conflicting result. |
+| 8. Recruiter README and measured evidence | ChatGPT | Done. All 103 tests, 1,000 chaos runs, both model checks, and Compose validation passed locally. |
 | Review and merge each branch | Aniket | Ongoing |
 | Record the demo video | Aniket | Not started |
 
@@ -40,9 +40,11 @@ You need Java 25. The app and `./mvnw test` also need Docker.
 | --- | --- |
 | `docker compose up --build --wait` | The main app at http://localhost:8080 |
 | `./run.sh demo` | The interbank demo at http://localhost:8090 |
-| `./mvnw test` | All 94 tests |
-| `./run.sh test` | Only the 24 interbank tests |
+| `./mvnw test` | All 103 tests |
+| `./run.sh test` | All 33 interbank tests |
 | `./run.sh chaos 1000` | 1,000 random failure runs |
+| `./run.sh bench` | Real-time file-backed benchmark |
+| `./run.sh drunix queue\|publish <run-directory>` | Optional Drunix outbox |
 | `./run.sh model` | The interbank TLA+ checks |
 | `./check-model.sh` | The main ledger’s TLA+ checks |
 
