@@ -1,8 +1,42 @@
 # IdempLedgr
 
-IdempLedgr is a UPI-style payment ledger. A refund requires a final `DECLINED`
-answer from the bank itself. A settlement file cannot refund on its own. A
-timeout or `NOT_FOUND` keeps the money in transit.
+IdempLedgr is a UPI-style payment ledger that never guesses when the bank goes silent.
+
+The bank may have paid even though its reply was lost. Refunding on a timeout can pay twice.
+
+<!-- DEMO GIF HERE -->
+
+Each ledger ran 20 payments of ₹35 with every bank reply lost. The simple ledger was written for this demo.
+
+| Ledger | Money lost |
+| --- | ---: |
+| Simple ledger that refunds on timeout | ₹700 |
+| IdempLedgr | ₹0 |
+
+### How I tested it
+
+- Model-checked 10,692 distinct states in TLA+.
+- Ran 66 tests with zero failures.
+- Accepted and settled 1,000 payments in a k6 run with zero HTTP failures.
+- Repeated the hard-crash tests five times. Both cases passed every time.
+
+```mermaid
+flowchart LR
+    Payment[Payment] --> Held[Money held]
+    Held --> Answer{Bank answer}
+    Answer -->|Credited| Paid[Paid]
+    Answer -->|Final decline| Refunded[Refunded]
+    Answer -->|No answer or not found| Held
+```
+
+**Tech stack** · Java, Spring Boot, PostgreSQL, TLA+, Docker Compose, Toxiproxy, and k6.
+
+### Honest limits
+
+The bank and money are simulated.<br>
+IdempLedgr is a prototype.
+
+[Demo steps](#run-the-demo) · [Architecture](docs/architecture.md) · [Evidence](docs/evidence.md) · [AI disclosure](AI_DISCLOSURE.md)
 
 ## Run the demo
 
