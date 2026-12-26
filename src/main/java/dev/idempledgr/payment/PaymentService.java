@@ -42,7 +42,7 @@ public class PaymentService {
                                       recipient_reference, amount_paise, deadline_at)
                 SELECT :id, :client, :key, :hash, id, :recipient, :amount, CURRENT_TIMESTAMP + INTERVAL '24 hours'
                 FROM accounts
-                WHERE id = :sender AND kind = 'CUSTOMER'
+                WHERE id = :sender AND kind = 'CUSTOMER' AND owner_client_id = :client
                 ON CONFLICT (client_id, idempotency_key) DO NOTHING
                 RETURNING
                 """ + PAYMENT_COLUMNS)
