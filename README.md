@@ -1,8 +1,8 @@
 # IdempLedgr
 
 IdempLedgr is a UPI-style payment ledger. A refund requires a final `DECLINED`
-answer, which can come from the bank or an operator’s settlement file. A
-timeout or `NOT_FOUND` keeps the money in transit.
+answer from the bank, or a `DECLINED` settlement row that two operators agree
+on. A timeout or `NOT_FOUND` keeps the money in transit.
 
 ## Run the demo
 
@@ -131,28 +131,38 @@ accounts with up to 100 HTTP requests in flight. The first test expects one debi
 and one payment ID. The second checks that every sender's balance stays
 nonnegative and the total money is conserved.
 
-Both payment endpoints take `X-Client-Id`, a UUID for the simulated caller.
-`POST /payments` requires the ID that owns the sender account.
-`GET /payments/{id}` requires the original submitting client. The demo accounts
-belong to `00000000-0000-0000-0000-000000000701`. `X-Client-Id` scopes requests
-and idempotency keys in the demo. It provides no login or verified identity.
+Both payment endpoints need `Authorization: Bearer <token>`. The token identifies
+the client, which must own the sender account. `GET /payments/{id}` requires the
+original submitting client. Compose gives the demo client the synthetic token
+`idempledgr-local-client`. Set `IDEMPLEDGR_CLIENT_TOKEN` to change it.
+
+An operator issues a random token for any other client. The response shows it
+once, and PostgreSQL keeps only its SHA-256. `DELETE` on the same path revokes
+all of that client’s tokens.
+
+```sh
+curl -fsS -X POST -H 'X-Operator-Token: idempledgr-local-operator' \
+  http://127.0.0.1:8080/clients/11111111-1111-1111-1111-111111111111/tokens
+```
 
 | Request | Result |
 | --- | --- |
 | `POST /payments` with a new `Idempotency-Key` and sufficient funds | `201` with a `PENDING` payment and its `Location` |
 | Same client, key, and valid body again | `200` with the original payment ID and current state |
 | Same client and key with a different valid body | `422` |
+| Missing, wrong, or revoked token | `401` |
 | New payment from a caller who does not own the sender account | `404` |
 | Insufficient funds | `422`; the key is available for a later request |
 | `GET /payments/{id}` as the original client | `200` with the payment, deadline, review flag, and posting history |
 | `GET /payments/{id}` as another client | `404` |
+| Database unavailable | `503` with `Retry-After`, after about 2 seconds. Retry with the same key. |
 
 The API checks account ownership before it looks at the idempotency key. Reusing
 one of the caller’s existing keys with an unowned sender also returns `404` and
 creates no payment or debit.
 
 This example body uses the first funded Compose demo account. Send it with the
-demo `X-Client-Id`, an `Idempotency-Key`, and `Content-Type: application/json`.
+demo client’s bearer token, an `Idempotency-Key`, and `Content-Type: application/json`.
 `amountPaise` is a positive JSON integer.
 
 ```json
@@ -177,7 +187,8 @@ Run the tests with Docker Desktop running.
 ./mvnw test
 ```
 
-The outbox and resolver each run a batch of up to eight virtual workers per poll.
+The outbox runs 16 virtual workers and the resolver runs eight. Each worker rests
+only when nothing is due, so one slow bank call does not hold up the others.
 PostgreSQL uses `SKIP LOCKED` to let workers claim different rows. An outbox
 worker claims a row briefly, then sends its credit over HTTP. If it stops before
 recording the result, the claim expires and another worker can send the same
@@ -204,12 +215,13 @@ Run the simulator in one terminal with those datasource settings.
 java -jar target/idemp-ledgr-0.1.0-SNAPSHOT-bank-simulator.jar
 ```
 
-In the ledger terminal, set the datasource and a named operator token before
-starting the jar. Use `IDEMPLEDGR_OPERATORS_<NAME>` for each operator. This
-example calls the operator `demo` and uses the same synthetic token as Compose.
+In the ledger terminal, set the datasource and two named operator tokens before
+starting the jar. Use `IDEMPLEDGR_OPERATORS_<NAME>` for each operator, with a
+different token each. This example uses the same synthetic tokens as Compose.
 
 ```sh
 export IDEMPLEDGR_OPERATORS_DEMO=idempledgr-local-operator
+export IDEMPLEDGR_OPERATORS_REVIEWER=idempledgr-local-reviewer
 java -jar target/idemp-ledgr-0.1.0-SNAPSHOT.jar
 ```
 
@@ -281,7 +293,8 @@ bank_reference,final_answer,amount_paise
 
 The importer validates the entire CSV before moving money. Each matched row
 then records its settlement evidence and posting in one transaction.
-`CREDITED` settles an `UNKNOWN` payment. A final `DECLINED` refunds it.
+`CREDITED` settles an `UNKNOWN` payment. `DECLINED` returns `AWAITING_APPROVAL`
+and keeps the money held.
 Replays are counted as duplicates, and a matching already-final payment can
 be reconciled without adding ledger entries.
 
@@ -290,25 +303,49 @@ applying its row. Unknown references, mismatched amounts, and conflicting rows
 are saved in `settlement_conflicts`. Uploads record the operator who sent them.
 A payment missing from the file keeps its current state.
 
-The importer trusts a valid operator’s final answer for an `UNKNOWN` payment.
-A wrong `DECLINED` row can therefore refund a payment already credited at the
-bank. The ledger flags the mismatch only after it receives a contradicting final
-answer through a bank reply or settlement import. `BankAnswerConflict` marks
-`/invariants` unhealthy for conflicting final answers. There is no way to close
-a conflict in the prototype, so the ledger stays unhealthy while it remains.
+A wrong `DECLINED` row could refund a payment that the bank credited. A second
+operator must therefore approve each one. The operator who uploaded the file
+gets `403`.
+
+```sh
+curl --fail-with-body -X POST -H 'X-Operator-Token: idempledgr-local-reviewer' \
+  http://127.0.0.1:8080/settlement-declines/<bank_reference>/approval
+```
+
+The ledger asks the bank again before it acts on the approval.
+
+| Bank’s live reply | Result |
+| --- | --- |
+| `DECLINED` | Refund the sender. |
+| `CREDITED` | Settle the payment as `PAID`. There is no refund. |
+| `NOT_FOUND` or an unreadable reply | `409`. The money stays held. |
+| No reply | Refund, because two people confirmed the bank’s file. |
+
+In the last case both people can still be wrong. If a contradicting answer
+arrives later, `BankAnswerConflict` marks `/invariants` unhealthy. An operator
+closes a conflict with a note after handling it. Closing never moves money.
+
+```sh
+curl --fail-with-body -X POST -H 'X-Operator-Token: idempledgr-local-operator' \
+  -H 'Content-Type: application/json' -d '{"note":"Recovered from the sender"}' \
+  http://127.0.0.1:8080/review/conflicts/<id>/resolution
+```
 
 ## Step 7 · Demo screen, metrics, and load test
 
 `GET /invariants` compares current funds and ledger postings with recorded
-opening balances. The migration derives older opening balances from their
+opening balances. A finished payment cannot change, so the ledger verifies it
+once, seals it, and keeps running totals. The live check reads only unsealed
+payments. A full audit rereads every payment one minute after startup and then
+hourly, and reports `idempledgr_ledger_full_audit_violations`. The migration derives older opening balances from their
 current balances and existing entries. `GET /accounts/{id}/entries` requires
-the account owner’s `X-Client-Id`. It returns the latest 100 statement lines and
+the account owner’s bearer token. It returns the latest 100 statement lines and
 the balance. Other clients receive `404`.
 
 `GET /review` uses the same `X-Operator-Token` as the settlement upload. It shows
 overdue `UNKNOWN` payments and their latest replies, plus saved conflicts and
-the operator who uploaded a conflicting file. The endpoint is read-only. The
-demo page also shows this evidence under **Needs review** when items exist.
+the operator who uploaded a conflicting file. It also lists declines that wait
+for a second operator. The demo page shows this evidence under **Needs review** when items exist.
 
 ```sh
 curl -fsS -H 'X-Operator-Token: idempledgr-local-operator' http://127.0.0.1:8080/review
@@ -330,6 +367,10 @@ POST p95 and settlement times. Settlement time comes from the payment and its
 
 See [test and model evidence](docs/evidence.md) for measured results and the
 [original load run](load/results.md) for its earlier benchmark setup.
+
+## Licence
+
+IdempLedgr is available under the [MIT License](LICENSE).
 
 ## AI disclosure
 

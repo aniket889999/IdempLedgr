@@ -5,10 +5,12 @@ import java.util.List;
 import java.util.UUID;
 import java.util.stream.IntStream;
 
+import dev.idempledgr.client.Clients;
 import dev.idempledgr.ledger.LedgerDiagnostics;
 import dev.idempledgr.ledger.LedgerDiagnostics.Snapshot;
 import dev.idempledgr.review.ReviewQueue;
 import dev.idempledgr.review.ReviewQueue.Review;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -28,16 +30,22 @@ public class DemoData implements ApplicationRunner {
     private final JdbcClient jdbc;
     private final LedgerDiagnostics diagnostics;
     private final ReviewQueue review;
+    private final Clients clients;
+    private final String clientToken;
 
-    public DemoData(JdbcClient jdbc, LedgerDiagnostics diagnostics, ReviewQueue review) {
+    public DemoData(JdbcClient jdbc, LedgerDiagnostics diagnostics, ReviewQueue review, Clients clients,
+                    @Value("${idempledgr.demo.client-token:idempledgr-local-client}") String clientToken) {
         this.jdbc = jdbc;
         this.diagnostics = diagnostics;
         this.review = review;
+        this.clients = clients;
+        this.clientToken = clientToken;
     }
 
     @Override
     @Transactional
     public void run(ApplicationArguments args) {
+        clients.register(DEMO_CLIENT, clientToken, "demo setup");
         for (UUID id : DEMO_IDS) {
             jdbc.sql("""
                     INSERT INTO accounts (id, kind, balance_paise, owner_client_id)
@@ -69,7 +77,7 @@ public class DemoData implements ApplicationRunner {
                         row.getObject("sender_account_id", UUID.class), row.getString("amount_paise"),
                         row.getString("state"), row.getObject("deadline_at", OffsetDateTime.class)))
                 .list();
-        return new State(DEMO_CLIENT, accounts, payments, diagnostics.snapshot(), diagnostics.unknownPayments(),
+        return new State(clientToken, accounts, payments, diagnostics.snapshot(), diagnostics.unknownPayments(),
                 diagnostics.oldestUnknownSeconds(), diagnostics.reviewRequiredPayments(), review.read());
     }
 
@@ -77,6 +85,7 @@ public class DemoData implements ApplicationRunner {
 
     record Payment(UUID id, UUID senderAccountId, String amountPaise, String state, OffsetDateTime deadlineAt) {}
 
-    record State(UUID clientId, List<Account> accounts, List<Payment> payments, Snapshot ledger, long unknownPayments,
+    /** The page needs the demo client's token. Demo mode is for synthetic money on localhost only. */
+    record State(String clientToken, List<Account> accounts, List<Payment> payments, Snapshot ledger, long unknownPayments,
                  long oldestUnknownSeconds, long reviewRequiredPayments, Review review) {}
 }

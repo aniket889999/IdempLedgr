@@ -9,7 +9,9 @@ import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 import dev.idempledgr.IdempLedgrApplication;
@@ -17,6 +19,7 @@ import dev.idempledgr.bank.BankClient;
 import dev.idempledgr.bank.BankProtocol;
 import dev.idempledgr.bank.BankProtocol.Credit;
 import dev.idempledgr.bank.BankProtocol.Outcome;
+import dev.idempledgr.client.TestClients;
 import dev.idempledgr.outbox.OutboxStore.Claim;
 import dev.idempledgr.resolver.ResolutionStore;
 import dev.idempledgr.resolver.ResolutionStore.Check;
@@ -43,6 +46,7 @@ class OutboxDeliveryTest {
     private static final long OPENING_BALANCE = 10_000L;
     private static final long AMOUNT = 3_500L;
     private static final String OPERATOR_TOKEN = "test-token";
+    private static final String REVIEWER_TOKEN = "reviewer-token";
     private static final Duration FAULT_DELAY = Duration.ofSeconds(2);
     private static final Duration WAIT_FOR_RECOVERY = Duration.ofSeconds(10);
     private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
@@ -270,7 +274,7 @@ class OutboxDeliveryTest {
                 .param("id", payment.id()).update();
 
         HttpResponse<String> response = send(request(ledger, "/payments/" + payment.id())
-                .header("X-Client-Id", payment.client().toString()).GET());
+                .header("Authorization", TestClients.authorization(jdbc(), payment.client())).GET());
         assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
         assertThat(json().readTree(response.body()).path("payment").path("reviewRequired").booleanValue()).isTrue();
         assertUnknownWithMoneyHeld(payment);
@@ -331,7 +335,17 @@ class OutboxDeliveryTest {
         assertThat(bankOutcome(payment)).isEqualTo("DECLINED");
         String file = bankSettlementFor(payment);
 
-        assertThat(importSettlement(file).path("resolved").intValue()).isEqualTo(1);
+        assertThat(importSettlement(file).path("awaitingApproval").intValue()).isEqualTo(1);
+        assertThat(importSettlement(file).path("awaitingApproval").intValue()).isEqualTo(1);
+        assertUnknownWithMoneyHeld(payment);
+        assertThat(approveDecline(payment, "wrong").statusCode()).isEqualTo(401);
+        assertThat(approveDecline(payment, OPERATOR_TOKEN).statusCode()).isEqualTo(403);
+        assertUnknownWithMoneyHeld(payment);
+
+        HttpResponse<String> approved = approveDecline(payment, REVIEWER_TOKEN);
+        assertThat(approved.statusCode()).as(approved.body()).isEqualTo(200);
+        assertThat(json().readTree(approved.body()).path("result").stringValue()).isEqualTo("REFUNDED");
+        assertThat(approveDecline(payment, REVIEWER_TOKEN).statusCode()).isEqualTo(409);
         assertThat(importSettlement(file).path("duplicates").intValue()).isEqualTo(1);
 
         assertThat(state(payment)).isEqualTo("REFUNDED");
@@ -418,22 +432,133 @@ class OutboxDeliveryTest {
     }
 
     @Test
-    void creditAfterAWrongDeclineFileIsRecordedAndMakesTheLedgerUnhealthy() throws Exception {
+    void aWrongDeclineFileCannotRefundWhenTheBankSaysCredited() throws Exception {
+        SubmittedPayment payment = unresolvedPayment("DROP_REPLY_AFTER_CREDIT", FAULT_DELAY);
+        assertBankCreditedOnce(payment);
+        assertThat(importSettlement(declineFile(payment)).path("awaitingApproval").intValue()).isEqualTo(1);
+        assertThat(waitingDeclines(payment)).singleElement().satisfies(decline ->
+                assertThat(decline.path("requestedBy").stringValue()).isEqualTo("test-operator"));
+
+        HttpResponse<String> decision = approveDecline(payment, REVIEWER_TOKEN);
+
+        assertThat(decision.statusCode()).as(decision.body()).isEqualTo(200);
+        assertThat(json().readTree(decision.body()).path("result").stringValue()).isEqualTo("BANK_SAYS_CREDITED");
+        assertPaid(payment);
+        assertThat(waitingDeclines(payment)).isEmpty();
+    }
+
+    @Test
+    void aGenuineCreditSettlesAPaymentWithAWrongDeclineWaiting() throws Exception {
+        SubmittedPayment payment = unresolvedPayment("DROP_REPLY_AFTER_CREDIT", FAULT_DELAY);
+        assertBankCreditedOnce(payment);
+        long conflictsBefore = bankConflicts();
+        importSettlement(declineFile(payment));
+
+        assertThat(importSettlement(bankSettlementFor(payment)).path("resolved").intValue()).isEqualTo(1);
+
+        assertPaid(payment);
+        assertThat(bankConflicts()).isEqualTo(conflictsBefore);
+        assertThat(approveDecline(payment, REVIEWER_TOKEN).statusCode()).isEqualTo(409);
+        assertPaid(payment);
+    }
+
+    @Test
+    void approvalIsRefusedWhenTheBankHasNoRecordOfTheDecline() throws Exception {
+        SubmittedPayment payment = unresolvedPayment("SILENT_BEFORE_CREDIT", FAULT_DELAY);
+        importSettlement(declineFile(payment));
+
+        assertThat(approveDecline(payment, REVIEWER_TOKEN).statusCode()).isEqualTo(409);
+
+        assertUnknownWithMoneyHeld(payment);
+        assertThat(settlementLines(payment.id())).isZero();
+    }
+
+    @Test
+    void aDatabaseOutageAnswersQuicklyAndTheSameKeyWorksAfterwards() throws Exception {
+        UUID client = UUID.randomUUID();
+        UUID sender = openAccount(client);
+        String authorization = TestClients.authorization(jdbc(), client);
+        List<CompletableFuture<HttpResponse<String>>> stalled = new ArrayList<>();
+        POSTGRES.getDockerClient().pauseContainerCmd(POSTGRES.getContainerId()).exec();
+        try {
+            // Hold every pooled connection's work, as a stalled database would.
+            long started = System.nanoTime();
+            for (int index = 0; index < 20; index++) {
+                stalled.add(HTTP.sendAsync(paymentRequest(authorization, "stalled-" + index, sender)
+                        .timeout(Duration.ofSeconds(90)).build(), HttpResponse.BodyHandlers.ofString()));
+            }
+            Thread.sleep(500);
+            HttpResponse<String> refused = send(paymentRequest(authorization, "outage", sender));
+            assertThat(refused.statusCode()).as(refused.body()).isEqualTo(503);
+            assertThat(refused.headers().firstValue("Retry-After")).hasValue("2");
+            assertThat(refused.body()).contains("same Idempotency-Key");
+            assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(5));
+        } finally {
+            POSTGRES.getDockerClient().unpauseContainerCmd(POSTGRES.getContainerId()).exec();
+        }
+        await().atMost(WAIT_FOR_RECOVERY).untilAsserted(() -> assertThat(
+                send(paymentRequest(authorization, "outage", sender)).statusCode()).isIn(200, 201));
+        assertThat(jdbc().sql("SELECT COUNT(*) FROM payments WHERE client_id = :id AND idempotency_key = 'outage'")
+                .param("id", client).query(Long.class).single()).isEqualTo(1);
+        // Later tests expect an empty outbox.
+        CompletableFuture.allOf(stalled.toArray(CompletableFuture[]::new)).get(30, TimeUnit.SECONDS);
+        while (worker().dispatchNext()) {
+            // Deliver what this test accepted.
+        }
+    }
+
+    private HttpRequest.Builder paymentRequest(String authorization, String key, UUID sender) {
+        return request(ledger, "/payments").header("Authorization", authorization).header("Idempotency-Key", key)
+                .POST(HttpRequest.BodyPublishers.ofString("""
+                        {"senderAccountId":"%s","recipientReference":"outage","amountPaise":1}
+                        """.formatted(sender)));
+    }
+
+    private static String declineFile(SubmittedPayment payment) {
+        return BankProtocol.SETTLEMENT_CSV_HEADER + "\n" + payment.id() + ",DECLINED,3500\n";
+    }
+
+    private HttpResponse<String> approveDecline(SubmittedPayment payment, String token) throws Exception {
+        return send(request(ledger, "/settlement-declines/" + payment.id() + "/approval")
+                .header("X-Operator-Token", token).POST(HttpRequest.BodyPublishers.noBody()));
+    }
+
+    private List<JsonNode> waitingDeclines(SubmittedPayment payment) throws Exception {
+        List<JsonNode> waiting = new ArrayList<>();
+        review().path("waitingDeclines").forEach(decline -> {
+            if (decline.path("bankReference").stringValue().equals(payment.id().toString())) {
+                waiting.add(decline);
+            }
+        });
+        return waiting;
+    }
+
+    private HttpResponse<String> closeConflict(long id, String token, String note) throws Exception {
+        return send(request(ledger, "/review/conflicts/" + id + "/resolution").header("X-Operator-Token", token)
+                .POST(HttpRequest.BodyPublishers.ofString(json().writeValueAsString(Map.of("note", note)))));
+    }
+
+    @Test
+    void creditAfterADeclineApprovedDuringABankOutageIsRecordedAndCanBeClosed() throws Exception {
         SubmittedPayment payment = unresolvedPayment("DROP_REPLY_AFTER_CREDIT", FAULT_DELAY);
         assertBankCreditedOnce(payment);
         ResolutionStore store = ledger.getBean(ResolutionStore.class);
         makeResolutionDue(payment);
         Check inFlight = store.claimNext().orElseThrow();
         long violationsBefore = bankConflicts();
-        String wrong = BankProtocol.SETTLEMENT_CSV_HEADER + "\n" + payment.id() + ",DECLINED,3500\n";
-        assertThat(importSettlement(wrong).path("resolved").intValue()).isEqualTo(1);
+        String genuine = bankSettlementFor(payment);
+        importSettlement(declineFile(payment));
+        // Two people can still be wrong while the bank cannot be reached.
+        bank.close();
+        HttpResponse<String> approved = approveDecline(payment, REVIEWER_TOKEN);
+        assertThat(approved.statusCode()).as(approved.body()).isEqualTo(200);
+        assertThat(json().readTree(approved.body()).path("result").stringValue()).isEqualTo("REFUNDED_WITHOUT_BANK_REPLY");
         assertThat(state(payment)).isEqualTo("REFUNDED");
         assertThat(bankConflicts()).isEqualTo(violationsBefore);
 
         // The resolver had already asked the bank when the wrong file was applied.
         assertThat(store.complete(inFlight, List.of(new BankClient.Attempt(Outcome.CREDITED, "late")))).isFalse();
         assertThat(bankConflicts()).isEqualTo(violationsBefore + 1);
-        String genuine = bankSettlementFor(payment);
         assertThat(importSettlement(genuine).path("rejected").intValue()).isEqualTo(1);
         assertThat(importSettlement(genuine).path("rejected").intValue()).isEqualTo(1);
 
@@ -453,6 +578,17 @@ class OutboxDeliveryTest {
         });
         assertThat(saved).anySatisfy(conflict ->
                 assertThat(conflict.path("uploadedBy").stringValue()).isEqualTo("test-operator"));
+
+        for (JsonNode conflict : saved) {
+            long id = conflict.path("id").longValue();
+            assertThat(closeConflict(id, "wrong", "no").statusCode()).isEqualTo(401);
+            assertThat(closeConflict(id, REVIEWER_TOKEN, " ").statusCode()).isEqualTo(400);
+            assertThat(bankConflicts()).isEqualTo(violationsBefore + 1);
+            assertThat(closeConflict(id, REVIEWER_TOKEN, "Recovered from the sender").statusCode()).isEqualTo(204);
+            assertThat(closeConflict(id, REVIEWER_TOKEN, "Again").statusCode()).isEqualTo(404);
+        }
+        assertThat(importSettlement(genuine).path("rejected").intValue()).isEqualTo(1);
+        assertThat(bankConflicts()).isEqualTo(violationsBefore);
         assertThat(balance(payment)).isEqualTo(OPENING_BALANCE);
         assertThat(ledgerLines(payment, "SETTLE")).isZero();
     }
@@ -605,6 +741,7 @@ class OutboxDeliveryTest {
                 "--idempledgr.resolver.poll-interval=50ms",
                 "--idempledgr.bank.timeout=800ms",
                 "--idempledgr.operators.test-operator=" + OPERATOR_TOKEN,
+                "--idempledgr.operators.test-reviewer=" + REVIEWER_TOKEN,
                 "--idempledgr.bank.base-url=" + url(bank, ""));
     }
 
@@ -622,17 +759,22 @@ class OutboxDeliveryTest {
         return application.run(args.toArray(String[]::new));
     }
 
-    private SubmittedPayment submitPayment() throws Exception {
+    private UUID openAccount(UUID client) {
         UUID sender = UUID.randomUUID();
-        UUID client = UUID.randomUUID();
-        String recipient = "receiver-" + sender;
         jdbc().sql("INSERT INTO accounts (id, kind, balance_paise, owner_client_id) VALUES (:id, 'CUSTOMER', :balance, :client)")
                 .param("id", sender).param("balance", OPENING_BALANCE).param("client", client).update();
+        return sender;
+    }
+
+    private SubmittedPayment submitPayment() throws Exception {
+        UUID client = UUID.randomUUID();
+        UUID sender = openAccount(client);
+        String recipient = "receiver-" + sender;
         String body = """
                 {"senderAccountId":"%s","recipientReference":"%s","amountPaise":%d}
                 """.formatted(sender, recipient, AMOUNT);
         HttpResponse<String> response = send(request(ledger, "/payments")
-                .header("X-Client-Id", client.toString())
+                .header("Authorization", TestClients.authorization(jdbc(), client))
                 .header("Idempotency-Key", "outbox-test")
                 .POST(HttpRequest.BodyPublishers.ofString(body)));
         assertThat(response.statusCode()).as(response.body()).isEqualTo(201);

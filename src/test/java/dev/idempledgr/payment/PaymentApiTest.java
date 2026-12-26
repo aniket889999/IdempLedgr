@@ -17,6 +17,7 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
 
+import dev.idempledgr.client.TestClients;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -36,7 +37,8 @@ import tools.jackson.databind.ObjectMapper;
 import static org.assertj.core.api.Assertions.assertThat;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = {"idempledgr.outbox.enabled=false", "idempledgr.resolver.enabled=false"})
+        properties = {"idempledgr.outbox.enabled=false", "idempledgr.resolver.enabled=false",
+                "idempledgr.operators.alice=operator-token"})
 @Testcontainers
 class PaymentApiTest {
     private static final int MAX_IN_FLIGHT_REQUESTS = 100;
@@ -225,6 +227,48 @@ class PaymentApiTest {
     }
 
     @Test
+    void missingWrongAndRevokedTokensAreRefusedAndMoveNoMoney() throws Exception {
+        UUID client = UUID.randomUUID();
+        UUID sender = openAccount(client, 100L);
+        for (String header : List.of("Bearer wrong", "Bearer ", client.toString())) {
+            HttpResponse<String> refused = send(paymentWith(header, sender));
+            assertThat(refused.statusCode()).as(refused.body()).isEqualTo(401);
+            assertThat(refused.headers().firstValue("WWW-Authenticate")).hasValue("Bearer");
+        }
+        HttpRequest noToken = HttpRequest.newBuilder(uri("/accounts/" + sender + "/entries")).GET().build();
+        assertThat(send(noToken).statusCode()).isEqualTo(401);
+
+        assertThat(send(tokenRequest(client, "wrong").POST(HttpRequest.BodyPublishers.noBody()).build()).statusCode())
+                .isEqualTo(401);
+        HttpResponse<String> issued = send(tokenRequest(client, "operator-token")
+                .POST(HttpRequest.BodyPublishers.noBody()).build());
+        assertThat(issued.statusCode()).as(issued.body()).isEqualTo(201);
+        String bearer = "Bearer " + body(issued).get("token").asText();
+        assertThat(send(paymentWith(bearer, sender)).statusCode()).isEqualTo(201);
+        assertThat(jdbc.sql("SELECT issued_by FROM client_tokens WHERE client_id = :id")
+                .param("id", client).query(String.class).single()).isEqualTo("alice");
+
+        assertThat(send(tokenRequest(client, "operator-token").DELETE().build()).statusCode()).isEqualTo(204);
+        assertThat(send(paymentWith(bearer, sender)).statusCode()).isEqualTo(401);
+        assertThat(balance(sender)).isEqualTo(80L);
+        assertFootprint(client, 1);
+    }
+
+    private HttpRequest paymentWith(String authorization, UUID sender) {
+        return HttpRequest.newBuilder(uri("/payments")).header("Authorization", authorization)
+                .header("Idempotency-Key", "token-test").header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(paymentJson(sender, "20"))).build();
+    }
+
+    private HttpRequest.Builder tokenRequest(UUID client, String operatorToken) {
+        return HttpRequest.newBuilder(uri("/clients/" + client + "/tokens")).header("X-Operator-Token", operatorToken);
+    }
+
+    private URI uri(String path) {
+        return URI.create("http://localhost:" + port + path);
+    }
+
+    @Test
     void rejectedRequestCreatesNoPaymentAndLeavesTheKeyAvailable() throws Exception {
         UUID client = UUID.randomUUID();
         UUID sender = openAccount(client, 10L);
@@ -348,7 +392,7 @@ class PaymentApiTest {
     private HttpRequest.Builder request(UUID client, String path) {
         return HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
                 .timeout(REQUEST_TIMEOUT)
-                .header("X-Client-Id", client.toString());
+                .header("Authorization", TestClients.authorization(jdbc, client));
     }
 
     private HttpResponse<String> send(HttpRequest request) throws Exception {

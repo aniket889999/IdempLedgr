@@ -61,6 +61,10 @@ public class SettlementImporter {
             return Result.FINAL_ANSWER_CONFLICT;
         }
 
+        if ("UNKNOWN".equals(payment.state()) && line.finalAnswer() == Outcome.DECLINED) {
+            requestApproval(line, uploadId);
+            return Result.AWAITING_APPROVAL;
+        }
         int inserted = jdbc.sql("""
                 INSERT INTO settlement_lines (bank_reference, final_answer, amount_paise, upload_id)
                 VALUES (:reference, :answer, :amount, :upload)
@@ -89,6 +93,19 @@ public class SettlementImporter {
         return id;
     }
 
+    // The first upload owns the request, so replaying the file cannot change who must approve it.
+    private void requestApproval(SettlementLine line, UUID uploadId) {
+        jdbc.sql("""
+                INSERT INTO decline_approvals (bank_reference, amount_paise, upload_id, requested_by)
+                SELECT :reference, :amount, id, uploaded_by FROM settlement_uploads WHERE id = :upload
+                ON CONFLICT (bank_reference) DO NOTHING
+                """)
+                .param("reference", line.bankReference())
+                .param("amount", line.amountPaise())
+                .param("upload", uploadId)
+                .update();
+    }
+
     // Replaying the same file keeps one conflict, attributed to its first upload.
     private void recordConflict(SettlementLine line, Result reason, UUID uploadId) {
         jdbc.sql("""
@@ -115,7 +132,7 @@ public class SettlementImporter {
     }
 
     enum Result {
-        RESOLVED, ALREADY_FINAL, DUPLICATE, UNKNOWN_REFERENCE, AMOUNT_MISMATCH, PAYMENT_PENDING,
+        RESOLVED, AWAITING_APPROVAL, ALREADY_FINAL, DUPLICATE, UNKNOWN_REFERENCE, AMOUNT_MISMATCH, PAYMENT_PENDING,
         FINAL_ANSWER_CONFLICT, STORED_LINE_CONFLICT
     }
 

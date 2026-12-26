@@ -1,8 +1,7 @@
 # IdempLedgr demo script
 
 **Target length** · 2 minutes, 5 seconds. Use the six scenes below as the edit
-order. Record scene 6 before scene 5. Record the settlement conflict last because
-it leaves the rehearsal database unhealthy.
+order. The ledger stays healthy throughout, so you can record them in order.
 
 ## Set up the recording
 
@@ -17,24 +16,29 @@ export IDEMPLEDGR_PROMETHEUS_PORT=19096 IDEMPLEDGR_GRAFANA_PORT=13006
 export IDEMPLEDGR_OPERATOR_TOKEN=idempledgr-local-operator
 LEDGER=http://127.0.0.1:18086
 BANK=http://127.0.0.1:18087
-DEMO_CLIENT=00000000-0000-0000-0000-000000000701
+CLIENT_TOKEN=idempledgr-local-client
+REVIEWER_TOKEN=idempledgr-local-reviewer
 SENDER=00000000-0000-0000-0000-000000000065
 
 dc() { docker compose -p "$DEMO_PROJECT" "$@"; }
 latest_id() { curl -fsS "$LEDGER/demo/state" | jq -er '.payments[0].id'; }
-payment() { curl -fsS -H "X-Client-Id: $DEMO_CLIENT" "$LEDGER/payments/$1"; }
+payment() { curl -fsS -H "Authorization: Bearer $CLIENT_TOKEN" "$LEDGER/payments/$1"; }
 show_payment() {
   payment "$1" | jq -c '.payment | {id, state, amountPaise}'
   curl -fsS "$BANK/credits/$1" | jq -c '{bankReference, outcome}'
   curl -fsS "$LEDGER/invariants" | jq -c '{inTransitPaise, healthy}'
 }
 statement() {
-  curl -fsS -H "X-Client-Id: $DEMO_CLIENT" "$LEDGER/accounts/$SENDER/entries" |
+  curl -fsS -H "Authorization: Bearer $CLIENT_TOKEN" "$LEDGER/accounts/$SENDER/entries" |
     jq -c --arg id "$1" '{balancePaise, holds: [.entries[] | select(.paymentId == $id and .postingType == "HOLD")] | length}'
 }
 upload() {
   curl -fsS -H 'Content-Type: text/csv' -H "X-Operator-Token: $IDEMPLEDGR_OPERATOR_TOKEN" \
     --data-binary "@$1" "$LEDGER/settlement-files"
+}
+approve() {
+  curl -sS -X POST -H "X-Operator-Token: $2" "$LEDGER/settlement-declines/$1/approval" |
+    jq -c '{result, status, detail} | with_entries(select(.value != null))'
 }
 
 dc up --build --wait
@@ -116,45 +120,40 @@ export still shows one credit for that reference.”
 
 ## 5. A wrong settlement file · 1:13–1:47
 
-**On screen** · A new `UNKNOWN` payment that the simulator already credited.
-Then show the refund, followed by **Ledger check failed** and **Needs review**.
-
-This is the last scene to record. Start by blocking replies again.
+**On screen** · A new `UNKNOWN` payment that the simulator already credited,
+the wrong file waiting under **Needs review**, and then the same payment `PAID`.
 
 ```sh
 dc exec -T proxy /toxiproxy-cli toxic add -t timeout -a timeout=0 bank
 ```
 
-After clicking **Pay** and seeing `UNKNOWN`, confirm the bank says `CREDITED`
-before uploading anything. Save the genuine CSV row and a deliberately wrong
-row for this same payment. Keep the fault active until after both uploads.
+Click **Pay** and wait for `UNKNOWN`. Upload a deliberately wrong `DECLINED` row
+for that payment, then try to approve it as the same operator.
 
 ```sh
 wrong_id=$(latest_id)
 show_payment "$wrong_id"
 scene_files=$(mktemp -d)
 printf 'bank_reference,final_answer,amount_paise\n%s,DECLINED,3500\n' "$wrong_id" > "$scene_files/wrong.csv"
-curl -fsS "$BANK/settlement-file" | awk -F, -v id="$wrong_id" 'NR == 1 || $1 == id' > "$scene_files/bank.csv"
 upload "$scene_files/wrong.csv" | jq -c '.results[0]'
-payment "$wrong_id" | jq -c '{state: .payment.state, postings: [.history[].type]}'
+approve "$wrong_id" "$IDEMPLEDGR_OPERATOR_TOKEN"
 ```
 
-Show `RESOLVED` and `REFUNDED`. Upload the genuine `CREDITED` row and show
-`FINAL_ANSWER_CONFLICT` and the saved evidence. Point to **BankAnswerConflict (1)**
-and the new **Needs review** row in the browser.
+Show `AWAITING_APPROVAL`, the `403`, and the **Needs review** row. Restore the
+replies and approve at once as the second operator.
 
 ```sh
-upload "$scene_files/bank.csv" | jq -c '.results[0]'
-curl -fsS -H "X-Operator-Token: $IDEMPLEDGR_OPERATOR_TOKEN" "$LEDGER/review" |
-  jq -c --arg id "$wrong_id" '.conflicts[] | select(.bankReference == $id) | {reason, bankAnswer, ledgerState, uploadedBy}'
-curl -fsS "$LEDGER/invariants" |
-  jq -c '{healthy, bankConflict: (.rules[] | select(.name == "BankAnswerConflict"))}'
 dc exec -T proxy /toxiproxy-cli toxic remove -n timeout_downstream bank
+approve "$wrong_id" "$REVIEWER_TOKEN"
+show_payment "$wrong_id"
 ```
 
-**Say** · “The ledger trusts this operator’s wrong decline and refunds the
-payment. When the genuine credit arrives, it saves the disagreement and flags
-the ledger as unhealthy.”
+Show `PAID` and **Ledger checks passed**. The decision says `BANK_SAYS_CREDITED`.
+If the resolver reached the bank first, it says `The payment is already PAID`.
+
+**Say** · “This settlement file wrongly says the payment was declined. The person
+who uploaded it can’t approve the refund. When a second person approves, the
+ledger asks the bank again, learns it was credited, and doesn’t refund.”
 
 ## 6. The counterexample and the limits · 1:47–2:05
 
@@ -165,8 +164,8 @@ the ledger as unhealthy.”
 ./check-model.sh
 ```
 
-**Say** · “I model-checked the core rules in a two-payment model. This prototype
-uses a simulated bank and cannot close settlement conflicts yet.”
+**Say** · “I model-checked the core rules in a two-payment model. This is a
+prototype with a simulated bank and synthetic money.”
 
 After recording, run `dc down` in the recording terminal. For a clean take,
 choose a new `DEMO_PROJECT` name before starting again.

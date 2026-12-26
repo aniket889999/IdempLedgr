@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -21,10 +22,37 @@ public class LedgerDiagnostics {
         this.jdbc = jdbc;
     }
 
+    /** Checks every payment that is not sealed yet, on top of the totals of sealed ones. */
     public Snapshot snapshot() {
-        return jdbc.sql("""
-                WITH activity AS (
-                    SELECT account_id, SUM(delta_paise) AS delta FROM ledger_entries GROUP BY account_id
+        return check("SELECT * FROM payments WHERE audited_at IS NULL",
+                "SELECT account_id, delta_paise FROM audited_balances", List.of());
+    }
+
+    /** Rereads every payment and posting, including the totals the fast check relies on. */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public Snapshot fullSnapshot() {
+        long wrongTotals = jdbc.sql("""
+                WITH sealed AS (
+                    SELECT e.account_id, SUM(e.delta_paise) AS delta
+                    FROM payments p JOIN ledger_entries e ON e.payment_id = p.id
+                    WHERE p.audited_at IS NOT NULL
+                    GROUP BY e.account_id
+                )
+                SELECT COUNT(*) FROM sealed FULL JOIN audited_balances b USING (account_id)
+                WHERE COALESCE(sealed.delta, 0) <> COALESCE(b.delta_paise, 0)
+                """).query(Long.class).single();
+        return check("SELECT * FROM payments", "SELECT account_id, delta_paise FROM audited_balances WHERE FALSE",
+                List.of(new Rule("SealedTotalsMatch", wrongTotals)));
+    }
+
+    private Snapshot check(String paymentsToRead, String startingTotals, List<Rule> extraRules) {
+        return jdbc.sql("WITH checked AS (" + paymentsToRead + "), starting AS (" + startingTotals + """
+                ), lines AS (
+                    SELECT e.* FROM checked c JOIN ledger_entries e ON e.payment_id = c.id
+                ), activity AS (
+                    SELECT account_id, SUM(delta_paise) AS delta
+                    FROM (SELECT account_id, delta_paise FROM lines UNION ALL SELECT * FROM starting) moved
+                    GROUP BY account_id
                 ), balances AS (
                     SELECT
                         COALESCE(SUM(a.opening_balance_paise), 0) AS opening,
@@ -39,7 +67,7 @@ public class LedgerDiagnostics {
                     FROM accounts a LEFT JOIN activity e ON e.account_id = a.id
                 ), posting_totals AS (
                     SELECT payment_id, posting_type, COUNT(*) AS lines, SUM(delta_paise) AS net
-                    FROM ledger_entries
+                    FROM lines
                     GROUP BY payment_id, posting_type
                 ), payment_postings AS (
                     SELECT payment_id,
@@ -50,7 +78,7 @@ public class LedgerDiagnostics {
                     GROUP BY payment_id
                 ), double_debits AS (
                     SELECT e.payment_id
-                    FROM ledger_entries e JOIN accounts a ON e.account_id = a.id
+                    FROM lines e JOIN accounts a ON e.account_id = a.id
                     WHERE a.kind = 'CUSTOMER' AND e.delta_paise < 0
                     GROUP BY e.payment_id
                     HAVING COUNT(*) > 1
@@ -59,19 +87,26 @@ public class LedgerDiagnostics {
                        (SELECT COUNT(*) FROM posting_totals WHERE lines <> 2 OR net <> 0) AS unbalanced,
                        (SELECT COUNT(*) FROM double_debits) AS repeated_debits,
                        (SELECT COUNT(*) FROM payment_postings WHERE settlements > 0 AND refunds > 0) AS paid_and_refunded,
-                       (SELECT COUNT(*) FROM payments p
+                       (SELECT COUNT(*) FROM checked p
                         LEFT JOIN payment_postings pp ON pp.payment_id = p.id
                         LEFT JOIN outbox o ON o.payment_id = p.id
                         WHERE pp.holds IS DISTINCT FROM 1 OR o.id IS NULL
                            OR pp.settlements IS DISTINCT FROM CASE WHEN p.state = 'PAID' THEN 1 ELSE 0 END
                            OR pp.refunds IS DISTINCT FROM CASE WHEN p.state = 'REFUNDED' THEN 1 ELSE 0 END
                        ) AS incomplete_payments,
-                       (SELECT COUNT(DISTINCT bank_reference) FROM settlement_conflicts
-                        WHERE reason IN ('FINAL_ANSWER_CONFLICT', 'STORED_LINE_CONFLICT')) AS bank_conflicts
+                       (SELECT COUNT(DISTINCT c.bank_reference) FROM settlement_conflicts c
+                        WHERE c.reason IN ('FINAL_ANSWER_CONFLICT', 'STORED_LINE_CONFLICT')
+                          AND NOT EXISTS (SELECT 1 FROM conflict_resolutions r WHERE r.conflict_id = c.id)
+                       ) AS bank_conflicts
                 FROM balances b
                 """)
-                .query(LedgerDiagnostics::mapSnapshot)
+                .query((row, index) -> mapSnapshot(row, extraRules))
                 .single();
+    }
+
+    public long undispatchedPayments() {
+        return jdbc.sql("SELECT COUNT(*) FROM outbox WHERE sent_at IS NULL")
+                .query(Long.class).single();
     }
 
     public long unknownPayments() {
@@ -116,13 +151,13 @@ public class LedgerDiagnostics {
                 .list();
     }
 
-    private static Snapshot mapSnapshot(ResultSet row, int index) throws SQLException {
+    private static Snapshot mapSnapshot(ResultSet row, List<Rule> extraRules) throws SQLException {
         BigDecimal opening = row.getBigDecimal("opening");
         BigDecimal customers = row.getBigDecimal("customers");
         BigDecimal inTransit = row.getBigDecimal("in_transit");
         BigDecimal settlement = row.getBigDecimal("settlement");
         BigDecimal total = customers.add(inTransit).add(settlement);
-        List<Rule> rules = List.of(
+        List<Rule> rules = new ArrayList<>(List.of(
                 new Rule("MoneyConserved", total.compareTo(opening) == 0 ? 0 : 1),
                 new Rule("BalancedPostings", row.getLong("unbalanced")),
                 new Rule("NoDoubleDebit", row.getLong("repeated_debits")),
@@ -130,8 +165,9 @@ public class LedgerDiagnostics {
                 new Rule("NeverPaidAndRefunded", row.getLong("paid_and_refunded")),
                 new Rule("BalanceMatchesLedger", row.getLong("balance_mismatches")),
                 new Rule("CompletePaymentPostings", row.getLong("incomplete_payments")),
-                // The bank's final answer contradicts money the ledger already moved.
-                new Rule("BankAnswerConflict", row.getLong("bank_conflicts")));
+                // Open conflicts between a final bank answer and money the ledger already moved.
+                new Rule("BankAnswerConflict", row.getLong("bank_conflicts"))));
+        rules.addAll(extraRules);
         long violations = rules.stream().mapToLong(Rule::violations).sum();
         return new Snapshot(opening.toPlainString(), customers.toPlainString(), inTransit.toPlainString(),
                 settlement.toPlainString(), total.toPlainString(), violations == 0, violations, rules);
