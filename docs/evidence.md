@@ -40,6 +40,11 @@ credit, no refund, and money conservation for the recovered payments.
 | Date | Source | Hardware | Command | Result | Acceptance rate | Time to settle |
 | --- | --- | --- | --- | --- | --- | --- |
 | 24 Dec 2026 | `22f6dfb` | Apple M4, 10 cores, 16 GiB, macOS | `docker run --rm -i grafana/k6:1.3.0 run --quiet -e BASE_URL=http://host.docker.internal:8080 - < load/payments.js` | 1,000 accepted, zero HTTP failures, 49.08 ms POST p95. All later reached `PAID`. | 636.26/s | This run did not record a settlement distribution. |
+| 26 Dec 2026 | `1560e45` | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `./check-model.sh` | Safe model checked 10,692 distinct states in 1 second. The broken model reached its expected violation in six states. | — | — |
+| 26 Dec 2026 | `1560e45` | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `docker compose run --rm --build k6` | 1,000 accepted and settled, zero HTTP failures, 85.60 ms POST p95. | 526.59/s | 10.814 s median, 13.259 s p95, 13.454 s slowest. |
+| 26 Dec 2026 | `1560e45` | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `docker compose run --rm k6` with the bank link offline | Expected exit `99`. The API accepted 1,000 payments and the run observed zero settlements before its timeout. | — | The 30-second settlement wait expired. |
+| 26 Dec 2026 | `1560e45` | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `./mvnw -Dtest=HardCrashRecoveryTest test`, five runs | Both hard-crash cases passed in each run. See the durations below. | — | — |
+| 26 Dec 2026 | `1560e45` | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `./mvnw test` | 51 tests, zero failures, errors, or skips. | — | — |
 
 The [original load report](../load/results.md) records the setup and a separate
 single-payment outage recovery in 2.38 seconds after reconnect. The current k6
@@ -49,7 +54,23 @@ for its accepted payments to leave `PENDING` or `UNKNOWN`. A timeout or any fina
 state other than `PAID` fails the online-bank workload. Acceptance rate uses the
 window from the first POST start to the last HTTP `201`. Status polling can
 overlap the tail of the POST window. PostgreSQL transaction timestamps provide
-the settlement measurement.
+the settlement measurement. The 26 December run used a fresh, isolated Compose
+project with its own host ports. The measured rates apply to each run's setup.
+
+### Hard-crash repetitions
+
+All five runs exited `0`. The time column is Surefire's duration for the two-test
+class. Each burst recovered all 12 acknowledged payments to `PAID` and showed
+six interrupted requests. Each lost-reply case preserved the original bank
+credit and recovered to `PAID` without a second credit.
+
+| Run | Tests | Failures | Errors | Skips | Time |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 2 | 0 | 0 | 0 | 36.80 s |
+| 2 | 2 | 0 | 0 | 0 | 34.22 s |
+| 3 | 2 | 0 | 0 | 0 | 32.74 s |
+| 4 | 2 | 0 | 0 | 0 | 31.09 s |
+| 5 | 2 | 0 | 0 | 0 | 28.92 s |
 
 ## What this prototype does not do
 
