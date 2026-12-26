@@ -170,7 +170,7 @@
     const text = (id, value) => { byId(id).textContent = value; };
     const rupees = new Intl.NumberFormat("en-IN");
     const unansweredKey = "idempledgr.unanswered-payment";
-    let clientId;
+    let clientToken;
     const bankPath = "/demo/bank-link";
     let accounts = [];
     let lastPayment;
@@ -213,7 +213,7 @@
 
     function syncButtons() {
       byId("pay").disabled = unanswered || paying || runningBatch || accounts.length === 0;
-      byId("retry").disabled = paying || runningBatch || !lastPayment || !clientId;
+      byId("retry").disabled = paying || runningBatch || !lastPayment || !clientToken;
       byId("burst").disabled = runningBatch || paying || accounts.length === 0;
       byId("bank-toggle").disabled = changingLink || linkEnabled === undefined;
     }
@@ -267,6 +267,8 @@
         ...review.conflicts.map(item => [item.bankReference, item.reason, "Bank says " + item.bankAnswer +
           (item.bankAmountPaise ? " " + money(item.bankAmountPaise) : "") + ", ledger says " +
           (item.ledgerState || "no such payment") + (item.uploadedBy ? ". Uploaded by " + item.uploadedBy : "")]),
+        ...review.waitingDeclines.map(item => [item.bankReference, "DECLINE_NEEDS_APPROVAL", money(item.amountPaise) +
+          " stays held. Uploaded by " + item.requestedBy + ", needs a second operator"]),
         ...review.overduePayments.map(item => [item.paymentId, item.reason, money(item.amountPaise) +
           " held for " + duration(item.unknownSeconds) + " after " + item.checks + " checks"])
       ];
@@ -304,7 +306,7 @@
     }
 
     function renderLedger(state) {
-      clientId = state.clientId;
+      clientToken = state.clientToken;
       accounts = state.accounts;
       const selector = byId("sender");
       const selected = selector.value;
@@ -358,7 +360,7 @@
       const body = '{"senderAccountId":' + JSON.stringify(sender) + ',"recipientReference":' +
         JSON.stringify(recipient) + ',"amountPaise":' + amount.toString() + '}';
       return api("/payments", {
-        method: "POST", headers: { "Content-Type": "application/json", "X-Client-Id": clientId, "Idempotency-Key": key },
+        method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + clientToken, "Idempotency-Key": key },
         body
       });
     }

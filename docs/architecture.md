@@ -35,8 +35,9 @@ the web interfaces on localhost and keeps PostgreSQL on the Compose network.
 
 ## How a payment moves
 
-1. The API requires `X-Client-Id` to match the sender account’s
-   `owner_client_id`. The same check protects account statements. Other
+1. A secret bearer token identifies the client, and the client must match the
+   sender account’s `owner_client_id`. PostgreSQL stores only the token’s
+   SHA-256. The same check protects account statements. Other
    clients receive `404`. The API scopes an idempotency key to the client. A
    retry with the same body gets the saved payment ID. Reusing the key with a
    different body returns `422`. The browser keeps an unanswered submission's
@@ -53,26 +54,38 @@ the web interfaces on localhost and keeps PostgreSQL on the Compose network.
    claim cannot overwrite a newer worker’s result.
 5. A settlement CSV gives the ledger another way to apply a final answer. An
    operator submits it with `X-Operator-Token`. The ledger records the named
-   operator and file digest. Each matching row and its posting commit in one
-   transaction. The importer records contradictory rows as evidence.
+   operator and file digest. A `CREDITED` row and its posting commit in one
+   transaction. A `DECLINED` row waits for a second operator. The importer
+   records contradictory rows as evidence.
 
-Both the outbox and the resolver run up to eight virtual workers per poll.
+The outbox runs 16 virtual workers and the resolver runs eight.
 `FOR UPDATE SKIP LOCKED` lets them claim different rows. Claim leases let work
 resume after a process stops, and the claim checks protect against stale results.
 
 ## Operator review and conflicts
 
 `GET /review` requires a named operator token. It shows overdue `UNKNOWN`
-payments, recent bank replies, and rows saved in `settlement_conflicts`. It is
-read-only. The demo also shows that evidence under **Needs review**.
+payments, recent bank replies, declines waiting for approval, and open rows from
+`settlement_conflicts`. The demo also shows that evidence under **Needs review**.
 
-A valid operator can upload a wrong `DECLINED` answer while a payment is
-`UNKNOWN`, and the ledger will refund it. The mismatch is flagged only when a
-contradicting final answer reaches the ledger. A bank reply or settlement file
-can record the disagreement without moving money again. `BankAnswerConflict`
-counts distinct references with a final-answer or stored-line conflict and
-makes `/invariants` unhealthy. Conflicts remain open in this prototype, so the
-unhealthy status persists. The ledger has no endpoint to close a conflict.
+A `DECLINED` file row never refunds by itself. A different operator must approve
+it, and PostgreSQL also rejects a row approved by its own uploader. The ledger
+asks the bank again first. A live `CREDITED` settles the payment, and
+`NOT_FOUND` keeps the money held. Only when the bank gives no reply does the
+ledger rely on the two operators alone.
+
+If they were wrong, a later bank reply or file records the disagreement without
+moving money again. `BankAnswerConflict` counts references with an open
+final-answer or stored-line conflict and makes `/invariants` unhealthy. An
+operator closes a conflict with a note, which is kept with their name.
+
+## Fast checks and full audits
+
+Database constraints stop a finished payment from changing. The ledger verifies
+its postings once, sets `audited_at`, and adds its lines to `audited_balances`.
+`/invariants` then reads those totals plus every unsealed payment. A payment
+with wrong postings is never sealed, so the live check keeps reporting it.
+The hourly full audit rereads everything and also checks the sealed totals.
 
 ## What each state means
 

@@ -20,6 +20,7 @@ import java.util.regex.Pattern;
 import java.util.stream.IntStream;
 
 import dev.idempledgr.IdempLedgrApplication;
+import dev.idempledgr.client.TestClients;
 import dev.idempledgrbank.BankSimulatorApplication;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -211,7 +212,7 @@ class HardCrashRecoveryTest {
         String key = UUID.randomUUID().toString();
         String recipient = "crash-test-" + key;
         HttpRequest request = request(ledger.uri(), "/payments")
-                .header("X-Client-Id", client.toString()).header("Idempotency-Key", key)
+                .header("Authorization", TestClients.authorization(jdbc, client)).header("Idempotency-Key", key)
                 .POST(HttpRequest.BodyPublishers.ofString("""
                         {"senderAccountId":"%s","recipientReference":"%s","amountPaise":%d}
                         """.formatted(sender, recipient, AMOUNT))).build();

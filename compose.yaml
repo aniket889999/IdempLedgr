@@ -57,7 +57,9 @@ services:
     environment:
       <<: *datasource
       IDEMPLEDGR_DEMO_ENABLED: "true"
+      IDEMPLEDGR_DEMO_CLIENT_TOKEN: ${IDEMPLEDGR_CLIENT_TOKEN:-idempledgr-local-client}
       IDEMPLEDGR_OPERATORS_DEMO: ${IDEMPLEDGR_OPERATOR_TOKEN:-idempledgr-local-operator}
+      IDEMPLEDGR_OPERATORS_REVIEWER: ${IDEMPLEDGR_REVIEWER_TOKEN:-idempledgr-local-reviewer}
       IDEMPLEDGR_DEMO_TOXIPROXY_URL: http://proxy:8474
       IDEMPLEDGR_BANK_BASE_URL: http://proxy:8666
     ports:

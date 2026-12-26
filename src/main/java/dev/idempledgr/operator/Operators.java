@@ -15,6 +15,9 @@ public record Operators(Map<String, String> operators) {
 
     public Operators {
         operators = operators == null ? Map.of() : Map.copyOf(operators);
+        if (operators.values().stream().distinct().count() != operators.size()) {
+            throw new IllegalArgumentException("Each operator needs a different token");
+        }
     }
 
     /** Returns the operator's name so that actions can be attributed. */
