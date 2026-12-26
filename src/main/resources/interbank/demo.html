@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#13214a">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%231f4fd8'/%3E%3Cpath d='M9 8h14v16H9zM9 16h14M13 20h6' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 <title>IdempLedgr: break a payment</title>
 <style>
 /* Same colors as the main app. Green, amber and red are only used for status. */
@@ -15,6 +16,16 @@
   --green: #0b7a4b; --green-soft: #dff5e9;
   --amber: #855000; --amber-fill: #f3b03d; --amber-soft: #fff1d6;
   --red: #bd2138; --red-soft: #fde8eb;
+  /* Solid backgrounds. They stay the same in dark mode. */
+  --brand-fill: #1f4fd8; --green-fill: #0b7a4b; --red-fill: #bd2138; --on-amber: #111b34;
+  --hover: #eff3fc; --track: #dbe2f0;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --ink: #e8edfb; --muted: #a3afcd; --line: #2a365c; --field: #4a5985; --page: #0c132a; --paper: #151e3a;
+  --navy: #1b2a5e; --hover: #1e294b; --track: #2c385e; --faint: #5a6993;
+  --brand: #a3bcff; --brand-soft: #22315f;
+  --green: #66d8a4; --green-soft: #12392e; --amber: #f5c66c; --amber-soft: #3f3112; --red: #ff9caa; --red-soft: #47202c;
 }
 *, *::before, *::after { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
@@ -27,8 +38,9 @@ small, .small { font-size: 13px; }
 small, .muted { color: var(--muted); }
 .top { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px clamp(14px, 3vw, 32px); border-bottom: 1px solid var(--line); background: var(--paper); }
 .brand { display: flex; align-items: center; gap: 10px; font-size: 19px; font-weight: 760; letter-spacing: -.03em; }
-.brand i { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 9px; background: var(--brand); color: #fff; }
-#clock { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; text-align: right; }
+.brand i { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 9px; background: var(--brand-fill); color: #fff; }
+#theme { width: 44px; padding: 0; display: grid; place-items: center; color: var(--muted); }
+#clock { margin-left: auto; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; text-align: right; }
 main { display: grid; grid-template: "title title" auto "flow flow" auto "send banks" auto "send log" 1fr / 320px minmax(0, 1fr); gap: 16px; max-width: 1180px; margin: auto; padding: 22px clamp(14px, 3vw, 32px) 48px; }
 .title { grid-area: title; }
 .panel { min-width: 0; padding: 20px; border: 1px solid var(--line); border-radius: 18px; background: var(--paper); }
@@ -36,7 +48,7 @@ main { display: grid; grid-template: "title title" auto "flow flow" auto "send b
 button, input, select { min-height: 44px; padding: 8px 13px; border: 1px solid var(--field); border-radius: 11px; background: var(--paper); color: inherit; font: inherit; }
 input, select { font-size: 16px; }
 button { font-weight: 640; cursor: pointer; }
-button:hover { background: #eff3fc; }
+button:hover { background: var(--hover); }
 :focus-visible { outline: 3px solid #7ea2ff; outline-offset: 2px; }
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 99px; background: var(--brand-soft); color: var(--brand); font-size: 12.5px; font-weight: 640; white-space: nowrap; }
@@ -44,7 +56,7 @@ button:hover { background: #eff3fc; }
 .pill.good { background: var(--green-soft); color: var(--green); }
 .pill.wait { background: var(--amber-soft); color: var(--amber); }
 .pill.bad { background: var(--red-soft); color: var(--red); }
-.pill.plain { background: #e9edf5; color: var(--muted); }
+.pill.plain { background: var(--track); color: var(--muted); }
 
 /* Where the money is */
 .flow { grid-area: flow; padding: 0; overflow: hidden; }
@@ -53,9 +65,9 @@ button:hover { background: #eff3fc; }
 .track { position: relative; max-width: 860px; margin: 18px auto 0; padding: 48px 0 0; }
 .stops { display: grid; grid-template-columns: repeat(3, 1fr); text-align: center; line-height: 1.3; }
 .stops svg { box-sizing: content-box; position: relative; z-index: 1; width: 26px; height: 26px; padding: 14px; border-radius: 50%; background: var(--navy); color: #fff; }
-.stops .down svg { background: var(--red); }
+.stops .down svg { background: var(--red-fill); }
 .stops strong { display: block; margin-top: 6px; }
-.leg { position: absolute; top: 73px; height: 4px; width: calc(33.33% - 62px); background: #dbe2f0; border-radius: 2px; }
+.leg { position: absolute; top: 73px; height: 4px; width: calc(33.33% - 62px); background: var(--track); border-radius: 2px; }
 .leg.left { left: calc(16.67% + 31px); }
 .leg.right { left: calc(50% + 31px); }
 .leg.ask, .leg.wait, .leg.cut { background: repeating-linear-gradient(90deg, var(--c) 0 10px, transparent 10px 18px) 0 0 / 18px 4px; }
@@ -64,12 +76,12 @@ button:hover { background: #eff3fc; }
 .leg.cut { --c: var(--red); opacity: .55; }
 .leg.back { animation-direction: reverse; }
 @keyframes ask { to { background-position: 18px 0; } }
-.coin { position: absolute; top: 0; left: 16.67%; z-index: 2; padding: 5px 13px; border-radius: 99px; background: var(--brand); color: #fff; font-weight: 720; font-variant-numeric: tabular-nums; white-space: nowrap; transform: translateX(-50%); transition: left .7s cubic-bezier(.4, 0, .2, 1), background-color .3s; }
+.coin { position: absolute; top: 0; left: 16.67%; z-index: 2; padding: 5px 13px; border-radius: 99px; background: var(--brand-fill); color: #fff; font-weight: 720; font-variant-numeric: tabular-nums; white-space: nowrap; transform: translateX(-50%); transition: left .7s cubic-bezier(.4, 0, .2, 1), background-color .3s; }
 .coin::after { content: ""; position: absolute; left: 50%; bottom: -5px; width: 10px; height: 10px; background: inherit; transform: translateX(-50%) rotate(45deg); }
-.coin.middle { left: 50%; background: var(--amber-fill); color: var(--ink); }
+.coin.middle { left: 50%; background: var(--amber-fill); color: var(--on-amber); }
 .coin.payee { left: 83.33%; }
-.coin.good { background: var(--green); color: #fff; }
-.coin.bad { background: var(--red); color: #fff; }
+.coin.good { background: var(--green-fill); color: #fff; }
+.coin.bad { background: var(--red-fill); color: #fff; }
 .coin[hidden] { display: none; }
 .story { min-height: 82px; padding: 16px 20px; text-align: center; }
 .story strong { display: block; font-size: 18px; letter-spacing: -.015em; line-height: 1.35; }
@@ -77,7 +89,7 @@ button:hover { background: #eff3fc; }
 .books strong { flex: 1 1 230px; font-size: 17px; }
 .books span { display: block; color: #b9c6ea; font-size: 13px; }
 .books b { font-variant-numeric: tabular-nums; }
-.books.bad { background: var(--red); }
+.books.bad { background: var(--red-fill); }
 .books.bad span { color: #ffe0e4; }
 
 .send { grid-area: send; align-self: start; }
@@ -91,7 +103,7 @@ button:hover { background: #eff3fc; }
 .unsafe strong { display: block; font-weight: 660; line-height: 1.35; }
 .unsafe input { flex: none; position: relative; appearance: none; width: 46px; min-height: 0; height: 28px; padding: 0; border: 0; border-radius: 99px; background: #aab5cb; cursor: pointer; transition: background-color .15s; }
 .unsafe input::before { content: ""; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: #fff; transition: transform .15s; }
-.unsafe input:checked { background: var(--red); }
+.unsafe input:checked { background: var(--red-fill); }
 .unsafe input:checked::before { transform: translateX(18px); }
 #err { margin-top: 8px; color: var(--red); font-size: 14px; }
 #err:empty { display: none; }
@@ -144,6 +156,7 @@ td button[aria-pressed="true"] { border-color: var(--brand); background: var(--b
 <header class="top">
   <div class="brand"><i><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16H5zM5 12h14M9 16h6"/></svg></i>IdempLedgr</div>
   <div id="clock"></div>
+  <button id="theme" aria-label="Switch between light and dark" title="Light or dark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9z"/></svg></button>
 </header>
 <main>
   <div class="title"><h1>Break a payment</h1><p class="muted">Two banks and a switch. Whatever fails, the money must still add up.</p></div>
@@ -201,6 +214,12 @@ const STATUS = {
   SUCCESS: ["Paid", "good"], REFUNDED: ["Refunded", "bad"], FAILED: ["Failed", "plain"]
 };
 const pill = state => '<span class="pill ' + STATUS[state][1] + '">' + STATUS[state][0] + "</span>";
+
+// Follows the computer's light or dark setting until the user picks one.
+const THEME = "idempledgr.theme", system = matchMedia("(prefers-color-scheme: dark)");
+const showTheme = () => { document.documentElement.dataset.theme = localStorage.getItem(THEME) || (system.matches ? "dark" : "light"); };
+system.addEventListener("change", showTheme);
+showTheme();
 
 const shown = {};
 let picked = null, newest = null, last = null, run = 0;
@@ -324,7 +343,10 @@ async function act(query) {
 document.addEventListener("click", event => {
   const b = event.target.closest("button");
   if (!b) return;
-  if (b.dataset.p) picked = b.dataset.p;
+  if (b.id === "theme") {
+    localStorage.setItem(THEME, document.documentElement.dataset.theme === "dark" ? "light" : "dark");
+    showTheme();
+  } else if (b.dataset.p) picked = b.dataset.p;
   else if (b.dataset.s) {
     act({ action: "pay", scenario: b.dataset.s, rupees: Math.floor($("rupees").value) || 0, kind: $("kind").value }).then(() => {
       // On small screens the picture is above the buttons.

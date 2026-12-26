@@ -4,6 +4,9 @@ const app = document.getElementById("app");
 const SESSION = "idempledgr.session";
 const UNANSWERED = "idempledgr.unanswered-payment";
 const LAST = "idempledgr.last-payment";
+const TOUR = "idempledgr.guided-demo";
+const THEME = "idempledgr.theme";
+const SOURCE = "https://github.com/aniket889999/IdempLedgr";
 const PEOPLE = {
   customer: { name: "Customer", does: "Send money and track payments", home: "home" },
   operator: { name: "Bank operator", does: "Watch the ledger and upload bank files", home: "overview" },
@@ -30,8 +33,24 @@ const MENU = {
 const ICONS = {
   brand: "M5 4h14v16H5zM5 12h14M9 16h6",
   person: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21c0-4 3.5-6 8-6s8 2 8 6",
-  logout: "M14 4H5v16h9M10 12h11M17 8l4 4-4 4"
+  logout: "M14 4H5v16h9M10 12h11M17 8l4 4-4 4",
+  play: "M8 5l11 7-11 7z",
+  pause: "M9 5v14M15 5v14",
+  theme: "M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9z"
 };
+// The guided demo. Each step is ticked off when it really happens.
+const STEPS = [
+  { title: "Break the bank", text: "Set the bank connection to Replies lost. The bank still gets payments, but we won’t hear back.",
+    link: "REPLIES_LOST", label: "Lose the replies" },
+  { title: "Send ₹35 as the customer", text: "Choose Asha Kirana Store, enter 35 and pay. The bank may have paid, so the money is held and not refunded.",
+    role: "customer", page: "send", needs: "REPLIES_LOST" },
+  { title: "Try to cheat as the operator", text: "Get today’s bank file, select Make a fake file and upload it. The ledger refuses it.",
+    role: "operator", page: "files", needs: "REPLIES_LOST" },
+  { title: "Upload the real file", text: "Get today’s bank file again and upload it unchanged. The held payment completes while the connection is still broken.",
+    role: "operator", page: "files", needs: "REPLIES_LOST" },
+  { title: "Check as the customer", text: "Open the payment. It says Paid, and you were charged once.", role: "customer", page: "payment" },
+  { title: "Fix the bank", text: "Set the bank connection back to Online.", link: "ONLINE", label: "Set to Online" }
+];
 const NAV = {
   CUSTOMER: ["home", "send", "payments", "compare", "guide"],
   OPERATOR: ["overview", "files", "compare", "guide"],
@@ -41,6 +60,8 @@ const NAV = {
 let session = JSON.parse(sessionStorage.getItem(SESSION) || "null");
 let link = null;
 let draft = null;
+let tour = JSON.parse(localStorage.getItem(TOUR) || "null");
+let suggested = null;
 let leavePage = () => {};
 const linkWatchers = new Set();
 
@@ -71,6 +92,23 @@ function icon(path) {
   svg.append(line);
   return svg;
 }
+
+const loading = (rows = 3) => h("div", { class: "loading", role: "status", "aria-label": "Loading" }, Array.from({ length: rows }, () => h("i")));
+
+const empty = (path, title, text, action) => h("div", { class: "empty" }, icon(path), h("h3", {}, title), h("p", { class: "subtle" }, text), action);
+
+/** Follows the computer's light or dark setting until the user picks one. */
+const system = matchMedia("(prefers-color-scheme: dark)");
+function showTheme() {
+  document.documentElement.dataset.theme = localStorage.getItem(THEME) || (system.matches ? "dark" : "light");
+}
+system.addEventListener("change", showTheme);
+showTheme();
+
+const themeButton = () => h("button", { type: "button", class: "icon-button", "aria-label": "Switch between light and dark", title: "Light or dark", onclick: () => {
+  localStorage.setItem(THEME, document.documentElement.dataset.theme === "dark" ? "light" : "dark");
+  showTheme();
+} }, icon(ICONS.theme));
 
 function money(value) {
   const paise = BigInt(value);
@@ -148,11 +186,89 @@ function signOut() {
   draft = null;
   sessionStorage.removeItem(SESSION);
   sessionStorage.removeItem(LAST);
-  history.replaceState(null, "", "/");
+  history.replaceState(null, "", "/#/login");
   render();
 }
 
 const brand = () => h("div", { class: "brand" }, h("i", {}, icon(ICONS.brand)), "IdempLedgr");
+
+// ---------- landing page ----------
+
+function landingPage() {
+  const roleIcon = { customer: ICONS.person, operator: MENU.files[2], reviewer: MENU.approvals[2] };
+  const canvas = h("canvas", { "aria-hidden": "true" });
+  const stage = h("div");
+  const card = h("div", { class: "stage", role: "group", "aria-label": "Example payment" }, stage);
+  const lines = {
+    PENDING: "₹35 left the account. We are asking the bank.",
+    UNKNOWN: "The bank paid, but its reply was lost. The money stays held.",
+    PAID: "The bank confirmed it. Paid once, never twice."
+  };
+  const showPhase = state => fill(stage,
+    h("div", { class: "row between" }, h("p", { class: "headline money" }, money(3500)), statePill(state)),
+    flow(state), h("p", { class: "caption" }, lines[state]));
+  const to = id => () => document.getElementById(id).scrollIntoView({
+    behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+  const start = (person, label, kind) => h("button", { type: "button", class: kind, onclick: () => { suggested = person; go("login"); } }, label);
+  const source = kind => h("a", { class: kind, href: SOURCE, target: "_blank", rel: "noopener" }, "Source code");
+  let paused = false;
+  const pause = h("button", { type: "button", class: "icon-button pause", "aria-label": "Pause the background", onclick: () => {
+    paused = !paused;
+    hero.pause(paused);
+    pause.setAttribute("aria-label", paused ? "Play the background" : "Pause the background");
+    fill(pause, icon(paused ? ICONS.play : ICONS.pause));
+  } }, icon(ICONS.pause));
+  const tiles = kind => h("div", { class: "tiles", "aria-hidden": "true" }, Array.from({ length: 20 }, () => h("i", { class: kind })));
+
+  app.replaceChildren(h("div", { class: "landing" },
+    h("section", { class: "hero" }, canvas, h("div", { class: "beams", "aria-hidden": "true" }, h("i"), h("i")),
+      h("header", { class: "top" }, brand(),
+        h("nav", { "aria-label": "On this page" }, [["problem", "The problem"], ["how", "How it works"], ["proof", "How it was tested"]].map(([id, label]) =>
+          h("button", { type: "button", onclick: to(id) }, label))),
+        h("div", { class: "row" }, themeButton(), start("customer", "Open the demo", "light"))),
+      h("div", { class: "pitch" },
+        h("h1", {}, "When the bank goes silent, we don’t guess"),
+        h("p", {}, "A payment can succeed even when the bank’s reply is lost. IdempLedgr holds the money until the bank gives a final answer, so nobody pays twice."),
+        h("div", { class: "row" }, start("customer", "Open the demo", "primary"), source("button glass"))),
+      card, pause),
+
+    h("section", { class: "band", id: "problem" },
+      h("h2", {}, "One lost reply can pay the same money twice"),
+      h("p", { class: "subtle" }, "We sent 20 payments of ₹35 through two ledgers and lost every reply from the bank. The bank had paid all 20."),
+      h("div", { class: "sides" },
+        h("div", {}, h("h3", {}, "A simple ledger that refunds on timeout"), h("p", { class: "lost bad" }, "₹700"),
+          h("p", { class: "subtle" }, "lost by paying twice"), tiles("refunded"), h("p", { class: "subtle" }, "20 refunded, after the bank had paid")),
+        h("div", {}, h("h3", {}, "IdempLedgr"), h("p", { class: "lost good" }, "₹0"),
+          h("p", { class: "subtle" }, "lost by paying twice"), tiles("paid"), h("p", { class: "subtle" }, "20 held, then paid once"))),
+      h("p", { class: "subtle small" }, "The simple ledger was written for this comparison. You can run it yourself in the demo.")),
+
+    h("section", { class: "band tinted", id: "how" }, h("div", {},
+      h("h2", {}, "Only a final answer moves money"),
+      h("div", { class: "answers" }, [["paid", "Bank says paid", "Paid", "The receiver has the money. The payment is finished."],
+        ["refunded", "Bank says declined", "Refunded", "The money goes back to the sender, once."],
+        ["unknown", "Bank says nothing", "Held", "Nobody can spend it, and we keep asking. A timeout is never a refund."]].map(([kind, when, then, detail]) =>
+        h("div", { class: kind }, h("span", { class: "subtle" }, when), h("strong", {}, then), h("p", { class: "subtle" }, detail)))))),
+
+    h("section", { class: "band", id: "proof" },
+      h("h2", {}, "Tested by breaking it on purpose"),
+      h("dl", { class: "tests" }, [["Crashes", "The real process is killed in the middle of a payment, then started again. The money still adds up."],
+        ["Order of events", "A TLA+ model checks 10,692 possible states of the ledger, including repeated messages and customer retries."],
+        ["Fake bank files", "Every bank file is signed. Change one row and the ledger refuses the whole file."],
+        ["Pressing Pay twice", "The same request sent again returns the same payment. The customer is charged once."]].map(([name, detail]) =>
+        h("div", {}, h("dt", {}, name), h("dd", { class: "subtle" }, detail))))),
+
+    h("section", { class: "finish" }, h("div", {},
+      h("h2", {}, "Break it yourself"),
+      h("p", {}, "Choose who you want to be. The login is filled in for you."),
+      h("div", { class: "roles" }, Object.entries(PEOPLE).map(([id, person]) =>
+        h("button", { type: "button", onclick: () => { suggested = id; go("login"); } }, icon(roleIcon[id]),
+          h("span", {}, h("strong", {}, person.name), h("span", {}, person.does))))),
+      h("footer", {}, h("span", {}, "Java, Spring Boot and PostgreSQL"), source())))));
+  showPhase("UNKNOWN");
+  const hero = startHero(canvas, card, showPhase);
+  pause.hidden = hero.still;
+  return hero.stop;
+}
 
 // ---------- sign in ----------
 
@@ -167,6 +283,7 @@ function loginPage() {
       password.value = id + "-demo";
       choices.forEach(other => other.setAttribute("aria-pressed", String(other === choice)));
       say(message, "Password filled in. Select Log in.");
+      submit.focus();
     } }, icon({ customer: ICONS.person, operator: MENU.files[2], reviewer: MENU.approvals[2] }[id]),
       h("span", {}, h("strong", {}, person.name), h("span", { class: "subtle small does" }, person.does)));
     return choice;
@@ -189,12 +306,19 @@ function loginPage() {
   h("label", { for: "password" }, "Password"), password,
   message, submit);
   app.replaceChildren(h("main", { class: "login" },
-    h("section", { class: "welcome" }, brand(),
+    h("section", { class: "welcome" }, h("div", { class: "row between" }, h("a", { href: "#/", class: "plain-link", "aria-label": "IdempLedgr, back to the start page" }, brand()), themeButton()),
       h("div", {}, h("h1", {}, "When the bank goes silent, we don’t guess"),
-        h("p", { class: "lead" }, "Your money stays safe until the bank gives a final answer. Nobody pays twice."))),
+        h("p", { class: "lead" }, "A payment can succeed even when the bank’s reply is lost. Refund it too early, and the money is paid twice. IdempLedgr holds it until the bank gives a final answer."),
+        h("div", { class: "proof" }, h("p", {}, "20 test payments of ₹35, with every bank reply lost"),
+          h("dl", {}, h("div", { class: "bad" }, h("dt", {}, "lost by a ledger that refunds on timeout"), h("dd", {}, "₹700")),
+            h("div", { class: "good" }, h("dt", {}, "lost by IdempLedgr"), h("dd", {}, "₹0"))))),
+      h("ul", { class: "built" }, h("li", {}, "Java and PostgreSQL"), h("li", {}, "Model-checked with TLA+"),
+        h("li", {}, "Tested by killing the real process"), h("li", {}, h("a", { href: SOURCE, target: "_blank", rel: "noopener" }, "Source code")))),
     h("section", { class: "signin" }, h("h2", {}, "Log in"),
       h("p", { class: "subtle" }, "Choose a user, or type your details."),
       h("div", { class: "people" }, choices), form)));
+  if (suggested) choices[Object.keys(PEOPLE).indexOf(suggested)].click();
+  suggested = null;
 }
 
 // ---------- signed-in shell ----------
@@ -211,8 +335,7 @@ function shell(current, page) {
     type: "button", class: { REPLIES_LOST: "silent", OFFLINE: "off" }[mode], "data-mode": mode,
     onclick: async () => {
       message.textContent = "";
-      try { showLink((await api("/demo/bank-link", { method: "PUT", json: { mode } })).body.mode); }
-      catch (error) { message.textContent = error.message; }
+      try { await setLink(mode); } catch (error) { message.textContent = error.message; }
     }
   }, label));
   const watch = () => buttons.forEach(button =>
@@ -226,21 +349,84 @@ function shell(current, page) {
         h("div", {}, h("strong", {}, person.name), h("div", { class: "subtle small" }, "Signed in")),
         h("button", { type: "button", onclick: signOut, "aria-label": "Log out", title: "Log out" }, icon(ICONS.logout)))),
     h("div", { class: "controls" }, h("span", { class: "subtle small" }, "Bank connection"),
-      h("div", { class: "switch", role: "group", "aria-label": "Bank connection" }, buttons), message),
-    h("main", { class: "content" }, h("div", { class: "page stack" }, page))));
+      h("div", { class: "switch", role: "group", "aria-label": "Bank connection" }, buttons), themeButton(), message),
+    h("main", { class: "content" }, h("div", { id: "coach" }), h("div", { class: "page stack" }, page))));
+  drawCoach();
 }
 
 function showLink(mode) {
   link = mode;
   linkWatchers.forEach(watch => watch());
+  if (tour && STEPS[tour.step]?.link === mode) advance(tour.step);
+  drawCoach();
 }
 
+const setLink = async mode => showLink((await api("/demo/bank-link", { method: "PUT", json: { mode } })).body.mode);
+
 const refreshLink = async () => showLink((await api("/demo/bank-link")).body.mode);
+
+// ---------- guided demo ----------
+
+function saveTour(next) {
+  tour = next;
+  if (tour) localStorage.setItem(TOUR, JSON.stringify(tour)); else localStorage.removeItem(TOUR);
+  drawCoach();
+}
+
+/** Ticks off a step, but only if it is the one the user is on. */
+function advance(step, details) {
+  if (tour && tour.step === step) saveTour({ ...tour, ...details, step: step + 1 });
+}
+
+function switchTo(person) {
+  signOut();
+  suggested = person;
+  render();
+}
+
+function drawCoach() {
+  const holder = document.getElementById("coach");
+  if (!holder || !session) return;
+  const [page] = location.hash.replace(/^#\//, "").split("/");
+  // Draw only when something changed, so a button does not lose keyboard focus.
+  const key = JSON.stringify([tour, page, session.role, link]);
+  if (holder.dataset.key === key) return;
+  holder.dataset.key = key;
+  if (!tour || page === "guide") { fill(holder); return; }
+
+  const step = STEPS[tour.step];
+  let title, text, action;
+  if (!step) {
+    title = "You finished the guided demo";
+    text = "Silence never caused a refund, a fake file was refused, and the customer was charged once.";
+    action = h("a", { class: "button primary", href: "#/compare", onclick: () => saveTour(null) }, "See why it matters");
+  } else {
+    title = "Step " + (tour.step + 1) + " of " + STEPS.length + ": " + step.title;
+    text = step.text;
+    const wrongLink = step.needs && link && link !== step.needs;
+    const useLink = (mode, label) => h("button", { type: "button", class: "primary", onclick: event => {
+      event.currentTarget.disabled = true;
+      setLink(mode).catch(() => { holder.dataset.key = ""; drawCoach(); });
+    } }, label);
+    if (step.link) action = useLink(step.link, step.label);
+    else if (wrongLink) { text = "This step needs the bank connection on Replies lost."; action = useLink(step.needs, "Lose the replies"); }
+    else if (session.role !== step.role.toUpperCase())
+      action = h("button", { type: "button", class: "primary", onclick: () => switchTo(step.role) }, "Log in as " + PEOPLE[step.role].name);
+    else if (page !== step.page)
+      action = h("a", { class: "button primary", href: "#/" + (step.page === "payment" ? "payment/" + tour.payment : step.page) },
+        step.page === "payment" ? "Open the payment" : "Open " + MENU[step.page][0]);
+  }
+  fill(holder, h("section", { class: "coach", "aria-label": "Guided demo" },
+    h("div", { class: "bars", "aria-hidden": "true" }, STEPS.map((_, index) => h("i", { class: index < tour.step ? "on" : null }))),
+    h("div", { class: "row" }, h("div", { role: "status" }, h("strong", {}, title), h("p", { class: "subtle" }, text)),
+      h("div", { class: "actions" }, action, h("button", { type: "button", onclick: () => saveTour(null) }, step ? "Stop" : "Close")))));
+}
 
 // ---------- customer ----------
 
 function paymentList(payments, limit) {
-  if (payments.length === 0) return h("p", { class: "empty" }, "No payments yet. Send money to see one here.");
+  if (payments.length === 0) return empty(MENU.payments[2], "No payments yet", "Send money, and you can follow it here.",
+    h("a", { class: "button", href: "#/send" }, "Send money"));
   return h("ul", { class: "list" }, payments.slice(0, limit).map(payment => h("li", {},
     h("a", { href: "#/payment/" + payment.id },
       h("span", { class: "avatar", "aria-hidden": "true" }, contactName(payment.recipient).charAt(0).toUpperCase()),
@@ -252,7 +438,7 @@ function paymentList(payments, limit) {
 function homePage() {
   const balance = h("strong", {}, "—");
   const held = h("strong", {}, "—");
-  const recent = h("div", {}, h("p", { class: "empty" }, "Loading…"));
+  const recent = h("div", {}, loading());
   shell("home", [
     h("h1", {}, "Your account"),
     h("section", { class: "panel balance", "aria-label": "Balance" },
@@ -284,7 +470,7 @@ function replaceKeepingFocus(holder, content) {
 }
 
 function paymentsPage() {
-  const all = h("div", {}, h("p", { class: "empty" }, "Loading…"));
+  const all = h("div", {}, loading());
   shell("payments", [h("h1", {}, "My payments"),
     h("p", { class: "subtle" }, "Select a payment to see where the money is. The latest 15 are shown."),
     h("section", { class: "panel" }, all)]);
@@ -350,6 +536,7 @@ function reviewPage(payment, unanswered) {
       localStorage.removeItem(UNANSWERED);
       draft = null;
       sessionStorage.setItem(LAST, JSON.stringify({ ...payment, id: body.id }));
+      if (link === "REPLIES_LOST" && payment.recipient !== "closed-account@demo") advance(1, { payment: body.id });
       go("payment/" + body.id);
     } catch (error) {
       pay.disabled = cancel.disabled = false;
@@ -393,7 +580,7 @@ function flow(state) {
 }
 
 function paymentPage(id) {
-  const holder = h("div", {}, h("p", { class: "empty" }, "Loading…"));
+  const holder = h("div", {}, loading());
   const last = JSON.parse(sessionStorage.getItem(LAST) || "null");
   const message = h("p", { class: "message", role: "status" });
   const repeat = last && last.id === id ? h("section", { class: "panel" },
@@ -419,6 +606,7 @@ function paymentPage(id) {
       return;
     }
     if (!active()) return;
+    if (story.state === "PAID" && tour && tour.payment === id) advance(4);
     const seconds = story.nextCheckAt ? Math.max(0, Math.ceil((Date.parse(story.nextCheckAt) - Date.now()) / 1000)) : 0;
     fill(holder,
       h("div", { class: "row between" }, h("p", { class: "headline money" }, money(story.amountPaise)), statePill(story.state)),
@@ -442,7 +630,7 @@ function badge(count) {
 const taskCount = review => review.waitingDeclines.length + review.conflicts.length + review.overduePayments.length;
 
 function overviewPage() {
-  const holder = h("div", { class: "stack" }, h("p", { class: "empty" }, "Loading…"));
+  const holder = h("div", { class: "stack" }, loading());
   shell("overview", [h("h1", {}, "Ledger overview"),
     h("p", { class: "subtle" }, "Every rupee is in exactly one place. The ledger checks this all the time."), holder]);
   return live(async active => {
@@ -460,7 +648,7 @@ function overviewPage() {
             ? body.unknownPayments + " waiting for the bank, oldest " + duration(body.oldestUnknownSeconds) : "None waiting for the bank"),
           h("span", { class: "pill " + (body.ledger.healthy ? "good" : "bad") }, body.ledger.healthy
             ? "Ledger checks passed" : "Check failed: " + broken.join(", ")))),
-        body.payments.length === 0 ? h("p", { class: "empty" }, "No payments yet.") : h("div", { class: "table" }, h("table", {},
+        body.payments.length === 0 ? empty(MENU.overview[2], "No payments yet", "Payments from every customer show up here.") : h("div", { class: "table" }, h("table", {},
           h("thead", {}, h("tr", {}, ["Payment", "From", "To", "Amount", "Status"].map((name, index) => h("th", { scope: "col", class: index < 2 ? "optional" : null }, name)))),
           h("tbody", {}, body.payments.map(payment => h("tr", {}, h("td", { class: "optional" }, h("code", { title: payment.id }, payment.id.slice(0, 8))),
             h("td", { class: "optional" }, names.get(payment.senderAccountId) || "Account"), h("td", {}, contactName(payment.recipient)),
@@ -496,12 +684,14 @@ function filesPage() {
         headers: { "Content-Type": "text/csv", "X-Bank-Signature": genuine.signature } });
       const needsApproval = body.awaitingApproval ? " " + body.awaitingApproval + " wait for the reviewer." : "";
       say(message, "File accepted. " + body.resolved + (body.resolved === 1 ? " held payment" : " held payments") + " completed." + needsApproval, "good");
+      if (tour && body.results.some(row => row.bankReference === tour.payment && ["RESOLVED", "ALREADY_FINAL", "DUPLICATE"].includes(row.result))) advance(3);
       const shown = body.results.filter(row => !["DUPLICATE", "ALREADY_FINAL"].includes(row.result));
       results.replaceChildren(shown.length === 0 ? h("p", { class: "subtle" }, body.rows + " rows checked. Nothing else needed to change.")
         : h("div", { class: "table" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "Payment"), h("th", { scope: "col" }, "Result"))),
           h("tbody", {}, shown.map(row => h("tr", {}, h("td", {}, h("code", {}, row.bankReference.slice(0, 8))), h("td", {}, RESULTS[row.result] || row.result)))))));
     } catch (error) {
       say(message, "File refused. " + error.message + ".", "bad");
+      if (error.status === 422) advance(2);
     }
     upload.disabled = false;
   } }, "Upload to the ledger");
@@ -542,7 +732,7 @@ function filesPage() {
 
 function approvalsPage() {
   const message = h("p", { class: "message", role: "status" });
-  const holder = h("div", {}, h("p", { class: "empty" }, "Loading…"));
+  const holder = h("div", {}, loading());
   let shown = "";
   shell("approvals", [h("h1", {}, "Approvals"),
     h("p", { class: "subtle" }, "A bank file alone can never refund money. You approve it, and the ledger asks the bank one more time."),
@@ -586,7 +776,7 @@ function approvalsPage() {
         ...body.overduePayments.map(item => h("div", { class: "task" }, h("h3", {}, money(item.amountPaise) + " held for " + duration(item.unknownSeconds)),
           h("p", { class: "subtle" }, "Payment " + item.paymentId.slice(0, 8) + ". Contact the bank. The money stays held.")))
       ];
-      holder.replaceChildren(...(tasks.length ? tasks : [h("p", { class: "empty" }, "Nothing needs your approval.")]));
+      holder.replaceChildren(...(tasks.length ? tasks : [empty(MENU.approvals[2], "Nothing needs your approval", "Declines from a bank file and conflicts show up here.")]));
     }
     await refreshLink();
   });
@@ -650,21 +840,24 @@ function comparePage() {
 }
 
 function guidePage() {
-  const steps = [
-    ["Break the bank", "At the top of the page, set the bank connection to Replies lost. The bank will still get payments, but we won’t hear back."],
-    ["Send ₹35 as the customer", "Open Send money, choose Asha Kirana Store and pay. The payment turns to Held safely. It is not refunded, because the bank may have paid."],
-    ["Try to cheat as the operator", "Log out and log in as Bank operator. In Bank files, get today’s file, select Make a fake file and upload it. The ledger refuses it."],
-    ["Upload the real file", "Get today’s file again and upload it unchanged. The held payment completes, even though the live connection is still broken."],
-    ["Check as the customer", "Log in as the customer again. The payment says Paid, and you were charged once."],
-    ["Fix the bank", "Set the bank connection back to Online."]
-  ];
-  shell("guide", [h("h1", {}, "Guided demo"), h("p", { class: "subtle" }, "Follow these six steps to see the whole idea. It takes about two minutes."),
-    h("section", { class: "panel" }, h("ol", { class: "steps" }, steps.map(([title, text]) =>
-      h("li", {}, h("div", {}, h("h3", {}, title), h("p", { class: "subtle" }, text)))))),
+  const at = tour ? tour.step : -1;
+  const start = h("button", { type: "button", class: "primary", onclick: () => {
+    saveTour({ step: 0 });
+    go(PEOPLE[session.role.toLowerCase()].home);
+  } }, at < 0 ? "Start" : "Start again");
+  const resume = at >= 0 && at < STEPS.length && h("a", { class: "button primary", href: "#/" + PEOPLE[session.role.toLowerCase()].home }, "Continue");
+  if (resume) start.classList.remove("primary");
+  shell("guide", [h("h1", {}, "Guided demo"), h("p", { class: "subtle" }, "Six steps, about two minutes. The guide stays with you on every page and ticks off each step when it happens."),
+    h("div", { class: "row" }, resume, start),
+    h("section", { class: "panel" }, h("ol", { class: "steps" }, STEPS.map(({ title, text }, index) =>
+      h("li", { class: index < at ? "done" : index === at ? "now" : null }, h("div", {}, h("h3", {}, title), h("p", { class: "subtle" }, text)))))),
     h("section", { class: "panel" }, h("h2", {}, "The one rule"), h("p", { class: "subtle", style: "margin:4px 0 20px" }, "Money moves only when the bank gives a final answer."),
       h("div", { class: "rules" }, [["Bank says paid", "Paid", "The receiver has the money."], ["Bank says declined", "Refunded", "The money goes back once."],
         ["Bank says nothing", "Held", "We keep asking. Nobody loses money."]].map(([when, then, detail]) =>
-        h("div", {}, h("span", { class: "subtle small" }, when), h("strong", {}, then), h("span", { class: "subtle" }, detail)))))]);
+        h("div", {}, h("span", { class: "subtle small" }, when), h("strong", {}, then), h("span", { class: "subtle" }, detail))))),
+    h("section", { class: "panel" }, h("h2", {}, "Go further: break two banks"),
+      h("p", { class: "subtle" }, "A second demo has two banks and a switch. Crash them mid-payment and watch the money. Run this in the project folder, then open http://localhost:8090."),
+      h("code", { class: "command" }, "./run.sh demo"))]);
   return live(refreshLink);
 }
 
@@ -677,11 +870,23 @@ function render() {
   leavePage();
   leavePage = () => {};
   linkWatchers.clear();
-  if (!session) { loginPage(); return; }
+  document.title = "IdempLedgr";
+  if (!session) {
+    // The bare address shows the landing page. Every other page needs a login first.
+    if (location.hash.replace(/^#\/?/, "")) loginPage(); else leavePage = landingPage();
+    window.scrollTo(0, 0);
+    return;
+  }
   const [page, id] = location.hash.replace(/^#\//, "").split("/");
   if (page === "payment" && id && session.role === "CUSTOMER") { leavePage = paymentPage(id); }
   else if (NAV[session.role].includes(page)) { leavePage = PAGES[page](); }
-  else { go(PEOPLE[session.role.toLowerCase()].home); return; }
+  else {
+    // Replaces the address, so the Back button is not caught in a loop.
+    history.replaceState(null, "", "#/" + PEOPLE[session.role.toLowerCase()].home);
+    render();
+    return;
+  }
+  document.title = (page === "payment" ? "Where is my money?" : MENU[page][0]) + " · IdempLedgr";
   window.scrollTo(0, 0);
 }
 
