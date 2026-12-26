@@ -457,10 +457,6 @@ POST p95 and settlement times. Settlement time comes from the payment and its
 See [test and model evidence](docs/evidence.md) for measured results and the
 [original load run](load/results.md) for its earlier benchmark setup.
 
-## Licence
-
-IdempLedgr is available under the [MIT License](LICENSE).
-
 ## AI disclosure
 
 See [AI_DISCLOSURE.md](AI_DISCLOSURE.md) for the project’s AI disclosure.
