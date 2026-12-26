@@ -148,6 +148,36 @@ unhealthy. The UI showed the conflict under **Needs review**. A second operator
 must now approve such a row, and the file needs the bank’s signature. The current
 [demo script](demo-script.md) shows a false `CREDITED` file being refused.
 
+## Interbank retry and benchmark evidence
+
+The same single-payment scenario cuts the payee bank link for three virtual
+days. The switch made 51,839 retries at a fixed five-second gap and 868 with
+seeded exponential backoff. Both runs stayed `CREDIT_UNKNOWN` during the
+outage. The bank confirmed the void after reconnection and permitted a
+refund. The default queue paces each bank to at most 100 requests per second
+and gives first debits and credits priority. A test held 1,000 payments and
+checked the limit before and after reconnection. All 1,000 resolved.
+
+`./run.sh bench` measures elapsed time with `System.nanoTime`. Each of five
+trials warms up with 100 payments and measures 500 sequential settlements using
+the normal `Journal.file` path. Each append calls `force(false)` before the
+record can take effect. The benchmark does not measure the virtual clock or
+the Spring Boot/PostgreSQL service.
+
+For replay, the simulator completes 100,000 payments in memory and exports
+their actual checksummed journal records to files as an untimed fixture. The
+benchmark warms the replay once, then measures five file opens and rebuilds.
+It verifies the reconstructed payment count and bank books after each timed
+interval. A separate probe times `force(false)` after writing a 128-byte
+record, with 100 warm-up calls and 1,000 timed calls in each trial.
+
+**Group commit proposal.** Collect a bounded batch of journal records and call
+one disk sync for the batch. Keep the new state and replies private until that
+sync completes, then publish the effects in journal order. A failed sync must
+release no reply. Add process-kill tests before and after the batch sync and
+check that replays remain idempotent. This change needs approval before
+implementation.
+
 ## What this prototype does not do
 
 - It uses synthetic accounts and a simulated bank. It has no connection to a

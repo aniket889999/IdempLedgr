@@ -13,9 +13,10 @@ import java.util.List;
 import java.util.zip.CRC32;
 
 /** Append-only log. A record is durable once append returns. */
-public interface Journal {
+public interface Journal extends AutoCloseable {
     void append(String... fields);
     List<String[]> readAll();
+    @Override default void close() {}
 
     static Journal inMemory() {
         return new Journal() {
@@ -47,17 +48,21 @@ public interface Journal {
         }
 
         @Override public void append(String... fields) {
-            for (String f : fields)
-                if (f.indexOf('\t') >= 0 || f.indexOf('\n') >= 0)
-                    throw new IllegalArgumentException("tab or newline in journal field");
-            String body = String.join("\t", fields);
-            ByteBuffer line = ByteBuffer.wrap((crc(body) + "\t" + body + "\n").getBytes(StandardCharsets.UTF_8));
+            ByteBuffer line = ByteBuffer.wrap(encode(fields).getBytes(StandardCharsets.UTF_8));
             try {
                 while (line.hasRemaining()) channel.write(line);
                 channel.force(false);
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             }
+        }
+
+        static String encode(String... fields) {
+            for (String f : fields)
+                if (f.indexOf('\t') >= 0 || f.indexOf('\n') >= 0)
+                    throw new IllegalArgumentException("tab or newline in journal field");
+            String body = String.join("\t", fields);
+            return crc(body) + "\t" + body + "\n";
         }
 
         @Override public List<String[]> readAll() {
@@ -68,6 +73,14 @@ public interface Journal {
                 throw new UncheckedIOException(e);
             }
             return out;
+        }
+
+        @Override public void close() {
+            try {
+                channel.close();
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
         }
 
         /** Reads valid records and returns the byte length they cover. */
