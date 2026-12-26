@@ -11,6 +11,8 @@ import java.util.UUID;
 
 import dev.idempledgr.Digests;
 import dev.idempledgr.ledger.LedgerPostings;
+import dev.idempledgr.outbox.DispatchBacklog;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -27,10 +29,12 @@ public class PaymentService {
 
     private final JdbcClient jdbc;
     private final LedgerPostings postings;
+    private final DispatchBacklog backlog;
 
-    public PaymentService(JdbcClient jdbc, LedgerPostings postings) {
+    public PaymentService(JdbcClient jdbc, LedgerPostings postings, DispatchBacklog backlog) {
         this.jdbc = jdbc;
         this.postings = postings;
+        this.backlog = backlog;
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -70,6 +74,10 @@ public class PaymentService {
 
         if (created.isEmpty()) {
             return replay(clientId, key, requestHash);
+        }
+        // Retries of accepted payments are answered above even while the queue is full.
+        if (backlog.isFull()) {
+            throw new QueueFull();
         }
 
         // A payment foreign key also locks this account's key. This balance lock
@@ -146,16 +154,29 @@ public class PaymentService {
         return Digests.sha256(canonical.getBytes(StandardCharsets.UTF_8));
     }
 
-    record Draft(UUID senderAccountId, String recipientReference, long amountPaise) {}
+    private static final class QueueFull extends ResponseStatusException {
+        QueueFull() {
+            super(HttpStatus.SERVICE_UNAVAILABLE, "Too many payments are waiting for the bank. Retry with the same Idempotency-Key.");
+        }
 
-    record Payment(UUID id, UUID senderAccountId, String recipientReference, long amountPaise,
+        @Override
+        public HttpHeaders getHeaders() {
+            HttpHeaders headers = new HttpHeaders();
+            headers.set(HttpHeaders.RETRY_AFTER, "5");
+            return headers;
+        }
+    }
+
+    public record Draft(UUID senderAccountId, String recipientReference, long amountPaise) {}
+
+    public record Payment(UUID id, UUID senderAccountId, String recipientReference, long amountPaise,
                    String state, OffsetDateTime createdAt, OffsetDateTime deadlineAt, boolean reviewRequired) {}
 
     record Posting(String type, OffsetDateTime postedAt) {}
 
     record PaymentDetails(Payment payment, List<Posting> history) {}
 
-    record Submission(Payment payment, boolean created) {}
+    public record Submission(Payment payment, boolean created) {}
 
     private record SavedRequest(Payment payment, byte[] requestHash) {}
 }

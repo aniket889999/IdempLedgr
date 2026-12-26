@@ -18,6 +18,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
 
 import dev.idempledgr.client.TestClients;
+import dev.idempledgr.outbox.DispatchBacklog;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -28,6 +29,7 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -38,7 +40,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {"idempledgr.outbox.enabled=false", "idempledgr.resolver.enabled=false",
-                "idempledgr.operators.alice=operator-token"})
+                "idempledgr.operators.alice=operator-token", "idempledgr.roles.alice=CLIENTS",
+                "idempledgr.operators.bob=reader-token", "idempledgr.roles.bob=REVIEW",
+                "idempledgr.outbox.max-backlog=5000", "idempledgr.outbox.backlog-interval=1h"})
 @Testcontainers
 class PaymentApiTest {
     private static final int MAX_IN_FLIGHT_REQUESTS = 100;
@@ -71,6 +75,9 @@ class PaymentApiTest {
 
     @Autowired
     private ObjectMapper json;
+
+    @Autowired
+    private DispatchBacklog backlog;
 
     @Test
     void oneHundredConcurrentRetriesDebitOnceAndReturnOnePaymentId() throws Exception {
@@ -240,6 +247,8 @@ class PaymentApiTest {
 
         assertThat(send(tokenRequest(client, "wrong").POST(HttpRequest.BodyPublishers.noBody()).build()).statusCode())
                 .isEqualTo(401);
+        assertThat(send(tokenRequest(client, "reader-token").POST(HttpRequest.BodyPublishers.noBody()).build())
+                .statusCode()).isEqualTo(403);
         HttpResponse<String> issued = send(tokenRequest(client, "operator-token")
                 .POST(HttpRequest.BodyPublishers.noBody()).build());
         assertThat(issued.statusCode()).as(issued.body()).isEqualTo(201);
@@ -248,10 +257,49 @@ class PaymentApiTest {
         assertThat(jdbc.sql("SELECT issued_by FROM client_tokens WHERE client_id = :id")
                 .param("id", client).query(String.class).single()).isEqualTo("alice");
 
+        assertThat(OffsetDateTime.parse(body(issued).get("expiresAt").asText()))
+                .isBetween(OffsetDateTime.now().plusDays(89), OffsetDateTime.now().plusDays(91));
+        expireTokens(client, "CURRENT_TIMESTAMP - INTERVAL '1 second'");
+        assertThat(send(paymentWith(bearer, sender)).statusCode()).isEqualTo(401);
+        expireTokens(client, "CURRENT_TIMESTAMP + INTERVAL '1 day'");
+        assertThat(send(paymentWith(bearer, sender)).statusCode()).isEqualTo(200);
+
         assertThat(send(tokenRequest(client, "operator-token").DELETE().build()).statusCode()).isEqualTo(204);
         assertThat(send(paymentWith(bearer, sender)).statusCode()).isEqualTo(401);
         assertThat(balance(sender)).isEqualTo(80L);
         assertFootprint(client, 1);
+    }
+
+    @Test
+    void aFullQueueRefusesNewPaymentsButStillAnswersRetries() throws Exception {
+        UUID client = UUID.randomUUID();
+        UUID sender = openAccount(client, 100L);
+        HttpResponse<String> accepted = send(paymentRequest(client, "before", sender, "20"));
+        assertThat(accepted.statusCode()).as(accepted.body()).isEqualTo(201);
+        DispatchBacklog fullAtOne = new DispatchBacklog(jdbc, 1);
+        fullAtOne.measure();
+        assertThat(fullAtOne.isFull()).isTrue();
+        backlogFull(true);
+        try {
+            HttpResponse<String> refused = send(paymentRequest(client, "during", sender, "20"));
+            assertThat(refused.statusCode()).as(refused.body()).isEqualTo(503);
+            assertThat(refused.headers().firstValue("Retry-After")).hasValue("5");
+            assertThat(send(paymentRequest(client, "before", sender, "20")).statusCode()).isEqualTo(200);
+            assertThat(balance(sender)).isEqualTo(80L);
+            assertFootprint(client, 1);
+        } finally {
+            backlogFull(false);
+        }
+        assertThat(send(paymentRequest(client, "during", sender, "20")).statusCode()).isEqualTo(201);
+        assertThat(balance(sender)).isEqualTo(60L);
+    }
+
+    private void backlogFull(boolean full) {
+        ReflectionTestUtils.setField(backlog, "full", full);
+    }
+
+    private void expireTokens(UUID client, String when) {
+        jdbc.sql("UPDATE client_tokens SET expires_at = " + when + " WHERE client_id = :id").param("id", client).update();
     }
 
     private HttpRequest paymentWith(String authorization, UUID sender) {

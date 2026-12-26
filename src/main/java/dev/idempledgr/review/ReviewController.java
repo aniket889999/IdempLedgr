@@ -1,6 +1,7 @@
 package dev.idempledgr.review;
 
 import dev.idempledgr.operator.Operators;
+import dev.idempledgr.operator.Operators.Role;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -23,7 +24,7 @@ class ReviewController {
 
     @GetMapping("/review")
     ReviewQueue.Review review(@RequestHeader(name = Operators.HEADER, required = false) String token) {
-        operators.require(token);
+        operators.require(token, Role.REVIEW);
         return queue.read();
     }
 
@@ -31,7 +32,7 @@ class ReviewController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     void closeConflict(@RequestHeader(name = Operators.HEADER, required = false) String token,
                        @PathVariable long id, @RequestBody Resolution resolution) {
-        String operator = operators.require(token);
+        String operator = operators.require(token, Role.APPROVE);
         if (resolution.note() == null || resolution.note().isBlank() || resolution.note().length() > 1_000) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "note must be 1 to 1000 characters");
         }

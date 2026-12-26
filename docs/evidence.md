@@ -41,12 +41,14 @@ credit, no refund, and money conservation for the recovered payments.
 | --- | --- | --- |
 | Account ownership | `PaymentApiTest.aClientCannotDebitOrReadAnotherClientsAccount` | The owner can submit a payment and read the statement. Another client gets `404` for both. |
 | Operator tokens | `OutboxDeliveryTest.operatorEndpointsRefuseMissingAndWrongTokens` | Settlement upload and review reject unauthorized calls with `401`. Held money stays held. |
-| Client tokens | `PaymentApiTest.missingWrongAndRevokedTokensAreRefusedAndMoveNoMoney` | Missing, wrong, and revoked tokens get `401`. An operator can issue and revoke a token. |
-| Decline approval | `OutboxDeliveryTest.settlementFileRefundsOnlyTheRecordedFinalDeclineAndOnlyOnce`, `aWrongDeclineFileCannotRefundWhenTheBankSaysCredited`, and `approvalIsRefusedWhenTheBankHasNoRecordOfTheDecline` | The uploader cannot approve. A second operator’s approval refunds only after the live bank check allows it. |
+| Client tokens | `PaymentApiTest.missingWrongAndRevokedTokensAreRefusedAndMoveNoMoney` | Missing, wrong, expired, and revoked tokens get `401`. Only an operator with the `CLIENTS` role can issue and revoke a token. |
+| Decline approval | `OutboxDeliveryTest.settlementFileRefundsOnlyTheRecordedFinalDeclineAndOnlyOnce`, `aWrongDeclineFileCannotRefundWhenTheBankSaysCredited`, and `approvalIsRefusedUnlessTheBankConfirmsTheDecline` | The uploader cannot approve. A second operator’s approval refunds only on a live bank `DECLINED`. `NOT_FOUND` and silence keep the money held. |
+| Ledger comparison and payment story | `LedgerComparisonTest.onlyTheLedgerThatRefundsOnTimeoutPaysTwiceWhenBankRepliesAreLost` | With bank replies lost through Toxiproxy, the simple ledger refunds 20 payments that the bank credited. IdempLedgr settles all 20 and refunds none. The payment story explains the wait to its owner only. |
+| Queue limit | `PaymentApiTest.aFullQueueRefusesNewPaymentsButStillAnswersRetries` | A full queue gives new payments `503` without a debit. A retry of an accepted payment still returns it. |
 | Sealed audits | `DemoObservabilityTest.sealedPaymentsLeaveTheLiveCheckButStayInItsTotalsAndTheFullAudit` and `anIncompletePaymentIsNeverSealed` | Sealing changes no totals. Wrong sealed totals and damaged payments are both reported. |
 | Database outage | `OutboxDeliveryTest.aDatabaseOutageAnswersQuicklyAndTheSameKeyWorksAfterwards` | A stalled database gives `503` quickly. The same key creates one payment after recovery. |
 | Read-only review | `OutboxDeliveryTest.reviewListsOverduePaymentsWithTheirBankReplies` | Review includes the overdue payment, reason, check count, and saved `NOT_FOUND` reply. The payment remains held. |
-| Contradictory bank answers | `OutboxDeliveryTest.creditAfterADeclineApprovedDuringABankOutageIsRecordedAndCanBeClosed` | Two operators approve a wrong decline while the bank is down. A later `CREDITED` reply or CSV exposes the conflict. Closing it needs an operator and a note, and moves no money. |
+| Contradictory bank answers | `OutboxDeliveryTest.creditAfterAWrongBankDeclineIsRecordedAndCanBeClosed` | The bank answers `DECLINED`, and a later `CREDITED` reply or CSV exposes the conflict. Closing it needs an operator and a note, and moves no money. |
 | Parallel outbox workers | `OutboxDeliveryTest.aSilentBankDoesNotMakePaymentsWaitForEachOther` | Eight payments reach `UNKNOWN` within the same four-second wait even though replies are dropped. Each reference has one bank credit. |
 
 The ownership checks, operator tokens, review queue, and conflict records are
@@ -74,6 +76,9 @@ failed before the fix and passes after it.
 | 26 Dec 2026 | `345b163` (merged) | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `docker compose run --rm --build k6` | 1,000 accepted and settled, zero HTTP failures, 69.34 ms POST p95. | 552.79/s | 4.991 s median, 6.419 s p95, 6.458 s slowest. |
 | 26 Dec 2026 | `e48f943` (ownership fix) | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `./mvnw surefire:test -Dtest=…`, run as two parallel halves | 57 tests, zero failures, errors, or skips. Both hard-crash cases passed. | — | — |
 | 26 Dec 2026 | Limitation fixes (migration V6) | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `./check-model.sh` and `./mvnw surefire:test -Dtest=…`, as two parallel halves | Both model checks behaved as expected. 64 tests, zero failures, errors, or skips. | — | — |
+| 26 Dec 2026 | Remaining limitations (migration V7) | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `./check-model.sh` and `./mvnw surefire:test -Dtest=…`, as three parallel parts | Both model checks behaved as expected. 65 tests, zero failures, errors, or skips. | — | — |
+| 26 Dec 2026 | Remaining limitations (migration V7) | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | 25 seconds of load with 20 users while bank replies were blocked | 5,221 payments accepted, then new ones got `503`. A retry of an accepted payment still returned `200`. The ledger stayed healthy. | — | All settled within 7 s of the bank’s return. |
+| 26 Dec 2026 | Ledger comparison and payment story | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `./check-model.sh` and `./mvnw surefire:test -Dtest=…`, as three parallel parts | Both model checks behaved as expected. 66 tests, zero failures, errors, or skips. | — | — |
 
 The [original load report](../load/results.md) records the setup and a separate
 single-payment outage recovery in 2.38 seconds after reconnect. The current k6
@@ -140,12 +145,14 @@ the wrong file being stopped.
 
 - It uses synthetic accounts and a simulated bank. It has no connection to a
   real bank, UPI, or NPCI.
-- Client and operator tokens are shared secrets. There are no user accounts,
-  roles, token expiry, or sign-in through an identity provider. The demo page
+- Client and operator tokens are shared secrets. There are no personal user
+  accounts or sign-in through an identity provider. Operator tokens change only
+  when the configuration changes. The demo page
   receives the demo client’s token because it uses synthetic money on localhost.
-- Two operators can still approve a wrong decline while the bank gives no reply.
-  The ledger flags it if a contradicting answer arrives later.
-- Payments can be accepted faster than they are settled under sustained load.
-  `idempledgr_payments_undispatched` shows the backlog.
+- The ledger trusts a live final answer from the bank. If the bank contradicts
+  itself later, the ledger flags the conflict but cannot take the money back.
+- A payment stays held for as long as the bank gives no final answer.
+- The queue limit protects the service under heavy load. It does not raise the
+  settlement rate of a single PostgreSQL server.
 - The 24-hour review timer flags a payment for review. RBI's T+1 obligations
   are outside the scope of this timer and prototype.

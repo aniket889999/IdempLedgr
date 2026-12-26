@@ -23,8 +23,8 @@ import org.springframework.transaction.annotation.Transactional;
 @ConditionalOnProperty(name = "idempledgr.demo.enabled", havingValue = "true")
 public class DemoData implements ApplicationRunner {
     private static final long DEMO_OPENING_BALANCE = 1_000_000L;
-    private static final UUID DEMO_CLIENT = new UUID(0L, 0x701L);
-    private static final List<UUID> DEMO_IDS = IntStream.rangeClosed(1, 10)
+    static final UUID DEMO_CLIENT = new UUID(0L, 0x701L);
+    static final List<UUID> DEMO_IDS = IntStream.rangeClosed(1, 10)
             .mapToObj(number -> new UUID(0L, 100L + number)).toList();
 
     private final JdbcClient jdbc;

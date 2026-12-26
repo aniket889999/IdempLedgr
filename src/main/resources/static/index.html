@@ -84,6 +84,26 @@
     .deadline.review { color: var(--red); font-weight: 700; }
     #rule-issues { padding: 9px 18px 0; color: var(--red); font-size: 13px; }
     .review-panel { margin-top: 18px; }
+    .comparison { margin-bottom: 20px; }
+    .comparison .panel-header { align-items: start; }
+    .comparison .panel-header p { margin-top: 5px; font-size: 14px; }
+    .comparison .panel-header button { flex: none; }
+    .sides { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-top: 1px solid var(--line); }
+    .side { padding: 16px 18px; }
+    .side + .side { border-left: 1px solid var(--line); }
+    .side h3 { font-size: 15px; }
+    .side .lost { display: block; margin-block: 10px 2px; font-size: clamp(26px, 4vw, 42px); font-weight: 730; letter-spacing: -.045em; font-variant-numeric: tabular-nums; }
+    .side .lost.bad { color: var(--red); }
+    .side .lost.good { color: var(--green); }
+    #comparison-status { padding: 11px 18px; border-top: 1px solid var(--line); background: #f7fafd; font-size: 14px; }
+    .link { min-height: 0; padding: 0; border: 0; background: none; color: #1f5fbf; text-decoration: underline; font-weight: 500; }
+    dialog { width: min(520px, calc(100% - 28px)); border: 1px solid var(--line); border-radius: 13px; padding: 20px; color: var(--ink); }
+    dialog::backdrop { background: rgb(17 38 58 / .45); }
+    dialog .headline { margin-block: 12px; font-size: 17px; font-weight: 680; line-height: 1.4; }
+    dialog ol { margin: 0; padding-left: 20px; line-height: 1.5; }
+    dialog li + li { margin-top: 9px; }
+    dialog time { display: block; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+    dialog .checks { margin-block: 14px; font-size: 13px; }
     .empty { padding: 25px 14px; color: var(--muted); text-align: left; }
     @media (max-width: 850px) { .grid { grid-template-columns: 1fr; } }
     @media (max-width: 620px) {
@@ -92,6 +112,8 @@
       .heading { align-items: start; flex-direction: column; }
       .totals { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .total { min-height: 84px; }
+      .comparison .panel-header { flex-direction: column; }
+      .side { padding-inline: 12px; }
       th, td { padding-inline: 10px; }
     }
   </style>
@@ -116,6 +138,30 @@
       <div class="total"><span class="label">Customer balances</span><strong id="customers">—</strong></div>
       <div class="total"><span class="label">In transit</span><strong id="transit">—</strong></div>
       <div class="total"><span class="label">Settled</span><strong id="settled">—</strong></div>
+    </section>
+    <section class="panel comparison" aria-labelledby="comparison-title">
+      <div class="panel-header">
+        <div>
+          <h2 id="comparison-title">What if the bank goes silent?</h2>
+          <p class="subtle">Sends 20 payments of ₹35.00 through two ledgers while the bank’s replies are lost.</p>
+        </div>
+        <button id="compare" type="button" class="primary" disabled>Run comparison</button>
+      </div>
+      <div class="sides">
+        <div class="side">
+          <h3>Simple ledger that refunds on timeout</h3>
+          <span id="simple-lost" class="lost">—</span>
+          <p class="subtle">lost by paying twice</p>
+          <p id="simple-detail" class="subtle"></p>
+        </div>
+        <div class="side">
+          <h3>IdempLedgr</h3>
+          <span id="ours-lost" class="lost">—</span>
+          <p class="subtle">lost by paying twice</p>
+          <p id="ours-detail" class="subtle"></p>
+        </div>
+      </div>
+      <p id="comparison-status" class="subtle" role="status">The simple ledger is a simulation written for this demo. It is not any real company’s system.</p>
     </section>
     <div class="grid">
       <section class="panel" aria-labelledby="pay-title">
@@ -165,6 +211,13 @@
       </div>
     </section>
   </main>
+  <dialog id="story" aria-labelledby="story-title">
+    <h2 id="story-title">Where is my money?</h2>
+    <p id="story-headline" class="headline"></p>
+    <ol id="story-steps"></ol>
+    <p id="story-checks" class="checks subtle"></p>
+    <form method="dialog"><button>Close</button></form>
+  </dialog>
   <script>
     const byId = id => document.getElementById(id);
     const text = (id, value) => { byId(id).textContent = value; };
@@ -180,6 +233,8 @@
     let paying = false;
     let runningBatch = false;
     let changingLink = false;
+    let comparing = false;
+    let storyId;
 
     function money(value) {
       const paise = BigInt(value);
@@ -212,10 +267,11 @@
     }
 
     function syncButtons() {
-      byId("pay").disabled = unanswered || paying || runningBatch || accounts.length === 0;
+      byId("pay").disabled = unanswered || comparing || paying || runningBatch || accounts.length === 0;
       byId("retry").disabled = paying || runningBatch || !lastPayment || !clientToken;
-      byId("burst").disabled = runningBatch || paying || accounts.length === 0;
-      byId("bank-toggle").disabled = changingLink || linkEnabled === undefined;
+      byId("burst").disabled = comparing || runningBatch || paying || accounts.length === 0;
+      byId("bank-toggle").disabled = changingLink || comparing || linkEnabled === undefined;
+      byId("compare").disabled = comparing || paying || runningBatch || !linkEnabled;
     }
 
     function renderBank(enabled) {
@@ -240,8 +296,13 @@
         const row = body.insertRow();
         const id = row.insertCell();
         id.className = "identifier";
-        id.textContent = payment.id.slice(0, 8);
-        id.title = payment.id;
+        const open = document.createElement("button");
+        open.type = "button";
+        open.className = "link identifier";
+        open.textContent = payment.id.slice(0, 8);
+        open.title = "Where is my money? " + payment.id;
+        open.addEventListener("click", () => openStory(payment.id));
+        id.append(open);
         row.insertCell().textContent = labels.get(payment.senderAccountId) || "Sender";
         const amount = row.insertCell();
         amount.className = "money";
@@ -332,9 +393,88 @@
       syncButtons();
     }
 
+    async function showStory() {
+      const id = storyId;
+      const { body } = await api("/payments/" + id + "/story", { headers: { Authorization: "Bearer " + clientToken } });
+      if (id !== storyId) return;
+      text("story-headline", money(body.amountPaise) + " · " + body.headline);
+      byId("story-steps").replaceChildren(...body.steps.map(step => {
+        const item = document.createElement("li");
+        const time = document.createElement("time");
+        time.dateTime = step.at;
+        time.textContent = new Date(step.at).toLocaleTimeString();
+        item.append(step.text, time);
+        return item;
+      }));
+      const wait = body.nextCheckAt ? Math.max(0, Math.ceil((Date.parse(body.nextCheckAt) - Date.now()) / 1000)) : 0;
+      text("story-checks", body.state !== "UNKNOWN" ? "" : "Asked the bank again " + body.bankChecks +
+        (body.bankChecks === 1 ? " time" : " times") + ". Next check " + (wait > 0 ? "in " + duration(wait) : "now") + ".");
+    }
+
+    async function openStory(id) {
+      storyId = id;
+      try {
+        await showStory();
+        byId("story").showModal();
+      } catch (error) {
+        text("payment-feedback", error.message);
+      }
+    }
+
+    function renderComparison(report) {
+      comparing = report.phase === "REPLIES_LOST" || report.phase === "BANK_BACK";
+      syncButtons();
+      if (report.phase === "READY") return;
+      const done = report.phase === "DONE";
+      for (const [name, side] of [["simple", report.simpleLedger], ["ours", report.idempLedgr]]) {
+        const lost = byId(name + "-lost");
+        lost.textContent = done ? money(side.lostPaise) : "…";
+        lost.className = "lost" + (done ? (side.lostPaise === "0" ? " good" : " bad") : "");
+        const parts = [];
+        if (side.waiting) parts.push(side.waiting + (name === "ours" ? " held safely" : " waiting"));
+        if (side.paid) parts.push(side.paid + " paid once");
+        if (side.refunded) parts.push(side.refunded + " refunded" +
+          (done ? ", and the bank had already paid " + side.refundedButCredited : ""));
+        text(name + "-detail", parts.join(" · "));
+      }
+      text("comparison-status", {
+        REPLIES_LOST: "The bank is receiving every payment, but its replies are being lost…",
+        BANK_BACK: "Replies are back. Checking what the bank really did…",
+        DONE: "Checked against the bank’s own records. The simple ledger is a simulation written for this demo, not any real company’s system.",
+        FAILED: "The comparison did not finish. No result is shown. Check the ledger log and run it again."
+      }[report.phase]);
+    }
+
+    async function followComparison() {
+      try {
+        do {
+          renderComparison((await api("/demo/comparison")).body);
+          if (comparing) await new Promise(resolve => setTimeout(resolve, 400));
+        } while (comparing);
+      } catch (error) {
+        comparing = false;
+        text("comparison-status", error.message);
+        syncButtons();
+      }
+    }
+
+    byId("compare").addEventListener("click", async () => {
+      comparing = true;
+      syncButtons();
+      try {
+        renderComparison((await api("/demo/comparison", { method: "POST" })).body);
+        await followComparison();
+      } catch (error) {
+        comparing = false;
+        text("comparison-status", error.message);
+        syncButtons();
+      }
+    });
+
     async function refresh() {
       if (loading) return;
       loading = true;
+      if (byId("story").open) void showStory().catch(() => {});
       const [ledger, bank] = await Promise.allSettled([api("/demo/state"), api(bankPath)]);
       if (ledger.status === "fulfilled") {
         renderLedger(ledger.value.body);
@@ -451,6 +591,7 @@
 
     restoreUnanswered();
     void refresh();
+    void followComparison();
     setInterval(refresh, 1500);
   </script>
 </body>

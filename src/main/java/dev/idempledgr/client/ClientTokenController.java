@@ -2,7 +2,9 @@ package dev.idempledgr.client;
 
 import java.util.UUID;
 
+import dev.idempledgr.client.Clients.IssuedToken;
 import dev.idempledgr.operator.Operators;
+import dev.idempledgr.operator.Operators.Role;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -27,17 +29,15 @@ class ClientTokenController {
     @ResponseStatus(HttpStatus.CREATED)
     IssuedToken issue(@RequestHeader(name = Operators.HEADER, required = false) String token,
                       @PathVariable UUID clientId) {
-        String operator = operators.require(token);
-        return new IssuedToken(clientId, clients.issue(clientId, operator));
+        String operator = operators.require(token, Role.CLIENTS);
+        return clients.issue(clientId, operator);
     }
 
     @DeleteMapping
     @ResponseStatus(HttpStatus.NO_CONTENT)
     void revokeAll(@RequestHeader(name = Operators.HEADER, required = false) String token,
                    @PathVariable UUID clientId) {
-        operators.require(token);
+        operators.require(token, Role.CLIENTS);
         clients.revokeAll(clientId);
     }
-
-    record IssuedToken(UUID clientId, String token) {}
 }
