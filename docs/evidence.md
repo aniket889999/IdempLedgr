@@ -199,6 +199,41 @@ release no reply. Add process-kill tests before and after the batch sync and
 check that replays remain idempotent. This change needs approval before
 implementation.
 
+## Drunix finality evidence
+
+Five outbox tests use a fake chain. They cover an outage and catch-up, a lost
+acknowledgement and repeated announcement, a conflicting result saved for
+review, a restart with a full outbox, and a crash before the outbox has flushed.
+The last case rebuilds the missing outbox entry from the switch journal.
+
+The live rehearsal used the local Drunix sample at `8090e0c` with native host
+tools and the published Linux AMD64 peers. The bundled Java asset test failed
+to compile because its mock `close()` declares an exception the shim no
+longer allows. A separate minimal Java contract deployed to both organizations.
+The sample could not pull the configured Java image, and Docker reported
+`No such image` when it tried to start the generated chaincode image.
+The rehearsal used the public Fabric 2.5 Java runtime and built the images
+for the two sample peers explicitly.
+
+The first smoke transaction used a plain-text value. Both committing peers
+rejected it with `invalid input syntax for type json (SQLSTATE 22P02)`.
+The finality contract stores a JSON object with the result and evidence HMAC.
+The full payment evidence stays in the local journals.
+
+On a fresh sample channel, both committing peers committed block 9. The block
+decoded to the minimal Java contract's write of `{"value":"pong"}`. The lite
+peers timed out when the CLI waited for an event. The finality publisher checks
+the stored result from both lite peers before acknowledging the outbox record.
+A fake peer CLI run checked both read paths and the conflict exit code.
+
+The finality contract compiled, installed on both endorsing peers, and got the
+first organization's approval. The sample then stopped at
+`checkcommitreadiness`, with `dial tcp [::1]:7061: connect: connection refused`.
+Docker Desktop's API returned HTTP 500 and its backend reported a full disk.
+The rehearsal ended before a live
+IdempLedgr record could be published or read. A switch run with the peer
+configuration missing settled locally and kept one pending outbox record.
+
 ## What this prototype does not do
 
 - It uses synthetic accounts and a simulated bank. It has no connection to a

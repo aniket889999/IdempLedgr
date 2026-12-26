@@ -557,8 +557,10 @@ RUN_DIR=$(mktemp -d)
 
 To read the chain record, set `RECORD_ID` to the full ID printed by `queue` and
 run `bash drunix/peer.sh get "$RECORD_ID"`. The sample requires both
-test-network organisations to endorse. It records simulated final results
-and never initiates a payment.
+test-network organisations to endorse. The publisher confirms the saved result
+with both peers before marking it delivered. The chain records simulated final
+results and never initiates a payment. See the
+[local Drunix rehearsal](docs/evidence.md#drunix-finality-evidence).
 
 ## AI disclosure
 
