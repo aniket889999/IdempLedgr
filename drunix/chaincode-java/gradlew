@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -euo pipefail
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+: "${IDEMPLEDGR_DRUNIX_NETWORK:?Set to the Drunix test-network directory}"
+sample=$(cd -- "$IDEMPLEDGR_DRUNIX_NETWORK/../asset-transfer-basic/chaincode-java" && pwd)
+exec "$sample/gradlew" -p "$here" "$@"

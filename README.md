@@ -509,6 +509,45 @@ A late refund adds ₹100 a day after the deadline in RBI’s circular of 20 Sep
 | [`Audit.java`](src/main/java/dev/idempledgr/interbank/Audit.java) | Compares all the books |
 | [`Chaos.java`](src/main/java/dev/idempledgr/interbank/Chaos.java) | Random failure runs |
 
+### Optional Drunix finality record
+
+The interbank switch can queue each final result for a separate Drunix test
+network. The record ID combines a new run UUID with the payment number. The
+chain receives only that ID, the result, and an HMAC of the off-chain evidence.
+The outbox can replay after a restart. A chain outage leaves the result queued
+while the simulated payments continue. The contract accepts the same result
+again, preserves its first evidence hash, and rejects a contradictory result.
+
+Use the [official Drunix test-network guide](https://github.com/npci/drunix/blob/main/drunix-network/test-network/README.md)
+for the host prerequisites. Clone it outside this project, build its tools,
+and start its sample channel. From that sample's `test-network` directory,
+set the path and deploy the finality contract. Set `IDEMPLEDGR_REPO` to the
+absolute path of this repository before changing directories.
+
+```sh
+export IDEMPLEDGR_DRUNIX_NETWORK="$PWD"
+./network.sh up createChannel -c mychannel
+./network.sh deployCC -c mychannel -ccn idempledgr-finality \
+  -ccp "$IDEMPLEDGR_REPO/drunix/chaincode-java" -ccl java \
+  -ccep "AND('Org1MSP.peer','Org2MSP.peer')"
+```
+
+Back in this project, use a fresh directory for each simulation and keep its
+same HMAC key and journals when restarting. The command to queue the result
+works with the chain offline. Run `publish` again after the chain recovers.
+
+```sh
+export IDEMPLEDGR_DRUNIX_HMAC_KEY="$(openssl rand -hex 32)"
+RUN_DIR=$(mktemp -d)
+./run.sh drunix queue "$RUN_DIR"
+./run.sh drunix publish "$RUN_DIR"
+```
+
+To read the chain record, set `RECORD_ID` to the full ID printed by `queue` and
+run `bash drunix/peer.sh get "$RECORD_ID"`. The sample requires both
+test-network organisations to endorse. It records simulated final results
+and never initiates a payment.
+
 ## AI disclosure
 
 See [AI_DISCLOSURE.md](AI_DISCLOSURE.md) for the project’s AI disclosure.
