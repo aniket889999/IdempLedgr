@@ -226,13 +226,27 @@ peers timed out when the CLI waited for an event. The finality publisher checks
 the stored result from both lite peers before acknowledging the outbox record.
 A fake peer CLI run checked both read paths and the conflict exit code.
 
-The finality contract compiled, installed on both endorsing peers, and got the
-first organization's approval. The sample then stopped at
-`checkcommitreadiness`, with `dial tcp [::1]:7061: connect: connection refused`.
-Docker Desktop's API returned HTTP 500 and its backend reported a full disk.
-The rehearsal ended before a live
-IdempLedgr record could be published or read. A switch run with the peer
-configuration missing settled locally and kept one pending outbox record.
+The first deployment stopped at `checkcommitreadiness` with
+`dial tcp [::1]:7061: connect: connection refused`. Docker Desktop returned
+HTTP 500 and reported a full disk. After disk space recovered, the test resumed
+on the same channel. Both organizations approved and committed the finality
+contract with `AND('Org1MSP.peer','Org2MSP.peer')`.
+
+On 26 December 2026, both peers confirmed one simulated payment. The repeat
+submission preserved the first record. The conflicting `REFUNDED` result
+was rejected, and a fresh read still returned the same `SUCCESS` and HMAC.
+The outbox reported one published result and zero pending.
+
+```text
+Payment 1bab46d9-c505-4ee1-9e00-8e7b70ff7673:P1: SUCCESS. Durable outbox pending: 1
+Confirmed on both Drunix peers: {"result": "SUCCESS", "evidenceHash": "e5deeb8ad926bbca168889af4df7063e5eed7e931382906830381d0248393e5d"}
+Drain[published=1, pending=0, conflicts=0]
+Conflicting result exit: 3
+The on-chain record still reads SUCCESS with the original HMAC.
+```
+
+A separate run with the peer configuration missing settled locally and kept
+one pending outbox record. The `publish` command is manual in this prototype.
 
 ## What this prototype does not do
 

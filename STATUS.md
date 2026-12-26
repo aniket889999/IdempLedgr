@@ -25,7 +25,7 @@ a limit on waiting payments, and a k6 load test.
 | --- | --- | --- |
 | 4. Exponential retries and a request limit per bank | ChatGPT | Done. A simulated three-day outage took 868 retries, down from 51,839. All 98 tests, 1,000 chaos runs, and both model checks passed. |
 | 6. Performance benchmark in real time | ChatGPT | Done. Five trials measured 37.506 settlements/s and a 995.416 ms median rebuild of 100,000 payments. All four checks passed, including the isolated Maven rerun. |
-| 7. Drunix record of final results | ChatGPT | Local outbox complete. Five fake-chain tests passed. The sample committed a Java smoke transaction. The IdempLedgr contract installed, then the live deployment stopped when a committing peer refused connections. |
+| 7. Drunix record of final results | ChatGPT | Done. Five fake-chain tests passed. Both peers on the local Drunix sample confirmed one simulated payment. The chain accepted a repeat and rejected a conflicting result. |
 | 8. Resume bullets from measured numbers. The build, tests, and GitHub Actions parts are done. | ChatGPT | Bullets not started |
 | Review and merge each branch | Aniket | Ongoing |
 | Record the demo video | Aniket | Not started |
