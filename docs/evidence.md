@@ -43,6 +43,7 @@ credit, no refund, and money conservation for the recovered payments.
 | Operator tokens | `OutboxDeliveryTest.operatorEndpointsRefuseMissingAndWrongTokens` | Settlement upload and review reject unauthorized calls with `401`. Held money stays held. |
 | Client tokens | `PaymentApiTest.missingWrongAndRevokedTokensAreRefusedAndMoveNoMoney` | Missing, wrong, expired, and revoked tokens get `401`. Only an operator with the `CLIENTS` role can issue and revoke a token. |
 | Decline approval | `OutboxDeliveryTest.settlementFileRefundsOnlyTheRecordedFinalDeclineAndOnlyOnce`, `aWrongDeclineFileCannotRefundWhenTheBankSaysCredited`, and `approvalIsRefusedUnlessTheBankConfirmsTheDecline` | The uploader cannot approve. A second operator’s approval refunds only on a live bank `DECLINED`. `NOT_FOUND` and silence keep the money held. |
+| Ledger comparison and payment story | `LedgerComparisonTest.onlyTheLedgerThatRefundsOnTimeoutPaysTwiceWhenBankRepliesAreLost` | With bank replies lost through Toxiproxy, the simple ledger refunds 20 payments that the bank credited. IdempLedgr settles all 20 and refunds none. The payment story explains the wait to its owner only. |
 | Queue limit | `PaymentApiTest.aFullQueueRefusesNewPaymentsButStillAnswersRetries` | A full queue gives new payments `503` without a debit. A retry of an accepted payment still returns it. |
 | Sealed audits | `DemoObservabilityTest.sealedPaymentsLeaveTheLiveCheckButStayInItsTotalsAndTheFullAudit` and `anIncompletePaymentIsNeverSealed` | Sealing changes no totals. Wrong sealed totals and damaged payments are both reported. |
 | Database outage | `OutboxDeliveryTest.aDatabaseOutageAnswersQuicklyAndTheSameKeyWorksAfterwards` | A stalled database gives `503` quickly. The same key creates one payment after recovery. |
@@ -77,6 +78,7 @@ failed before the fix and passes after it.
 | 26 Dec 2026 | Limitation fixes (migration V6) | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `./check-model.sh` and `./mvnw surefire:test -Dtest=…`, as two parallel halves | Both model checks behaved as expected. 64 tests, zero failures, errors, or skips. | — | — |
 | 26 Dec 2026 | Remaining limitations (migration V7) | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `./check-model.sh` and `./mvnw surefire:test -Dtest=…`, as three parallel parts | Both model checks behaved as expected. 65 tests, zero failures, errors, or skips. | — | — |
 | 26 Dec 2026 | Remaining limitations (migration V7) | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | 25 seconds of load with 20 users while bank replies were blocked | 5,221 payments accepted, then new ones got `503`. A retry of an accepted payment still returned `200`. The ledger stayed healthy. | — | All settled within 7 s of the bank’s return. |
+| 26 Dec 2026 | Ledger comparison and payment story | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `./check-model.sh` and `./mvnw surefire:test -Dtest=…`, as three parallel parts | Both model checks behaved as expected. 66 tests, zero failures, errors, or skips. | — | — |
 
 The [original load report](../load/results.md) records the setup and a separate
 single-payment outage recovery in 2.38 seconds after reconnect. The current k6

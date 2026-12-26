@@ -51,16 +51,15 @@ selected throughout.
 
 ## 1. The danger · 0:00–0:20
 
-**On screen** · Two states from the deliberately broken model. The sender gets
-the money back in state 5, and the receiver gets the late credit in state 6.
+**On screen** · **What if the bank goes silent?** with ₹700.00 lost on the left and
+₹0.00 on the right.
 
-```sh
-awk '/^State 5:/{show=1} show && (/^State [56]:/ || /status \|-> "REFUNDED"/ || /bank \|-> "CREDITED"/ || /senderBalance =/ || /receiverBalance =/)' .tlc/refund-on-not-found.log
-```
+Click **Run comparison**. It takes about 10 seconds. Cut the wait in the edit, and
+keep the moment when both results appear.
 
-**Say** · “The bank goes quiet, so the ledger refunds after a lookup finds no
-record. Then the late credit arrives, and the sender and receiver both have the
-money.”
+**Say** · “The bank paid, but its replies were lost. A simple ledger treats silence
+as failure, refunds, and pays twice. Mine never guesses. It holds the money until
+the bank answers.”
 
 ## 2. Pay and retry · 0:20–0:37
 
@@ -95,6 +94,8 @@ results in the terminal.
 lost_id=$(latest_id)
 show_payment "$lost_id"
 ```
+
+Click the payment ID in the browser to open **Where is my money?**, then close it.
 
 **Say** · “The simulator credited this payment. The ledger hasn’t received the
 reply, so it holds the ₹35 and shows the 24-hour review timer.”

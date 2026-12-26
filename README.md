@@ -19,6 +19,18 @@ docker compose up --build --wait
 | [Grafana](http://127.0.0.1:3000/d/idempledgr) | Unknown payments, invariant checks, throughput, and latency |
 | [Prometheus](http://127.0.0.1:9090/) | Metrics collected from the ledger |
 
+Select **Run comparison** first. It sends 20 payments through IdempLedgr and
+through a simple ledger that refunds on timeout, while the bank’s replies are
+lost. Both use the same simulated bank and link. The result comes from the bank’s
+own records: the simple ledger refunds payments that the bank already credited,
+and IdempLedgr holds the money until the bank answers. The simple ledger is a
+simulation written for this demo and is not any real company’s system. Its
+payments also appear in the simulator’s settlement export, where IdempLedgr
+reports them as unknown references.
+
+Select a payment ID to open **Where is my money?**, which explains in plain words
+what happened to that payment.
+
 Try **Pay** and **Retry same key**. Check that the payment ID and sender balance
 stay the same after the retry. Select **Run 1,000 payments** and watch the total
 funds stay constant. Then select **Disconnect bank** and **Pay**. Wait for
@@ -155,6 +167,7 @@ curl -fsS -X POST -H 'X-Operator-Token: idempledgr-local-operator' \
 | New payment from a caller who does not own the sender account | `404` |
 | Insufficient funds | `422`; the key is available for a later request |
 | `GET /payments/{id}` as the original client | `200` with the payment, deadline, review flag, and posting history |
+| `GET /payments/{id}/story` as the original client | `200` with a plain-language headline and the steps so far |
 | `GET /payments/{id}` as another client | `404` |
 | Database unavailable | `503` with `Retry-After`, after about 2 seconds. Retry with the same key. |
 | 5,000 or more payments wait to be sent to the bank | `503` with `Retry-After` for new payments. Retries of accepted ones still work. |

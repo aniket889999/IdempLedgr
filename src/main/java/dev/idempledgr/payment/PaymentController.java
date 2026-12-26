@@ -27,10 +27,12 @@ import tools.jackson.databind.JsonNode;
 public class PaymentController {
     private final PaymentService payments;
     private final Clients clients;
+    private final PaymentStory stories;
 
-    public PaymentController(PaymentService payments, Clients clients) {
+    public PaymentController(PaymentService payments, Clients clients, PaymentStory stories) {
         this.payments = payments;
         this.clients = clients;
+        this.stories = stories;
     }
 
     @PostMapping
@@ -48,6 +50,13 @@ public class PaymentController {
         URI location = URI.create("/payments/" + payment.id());
         HttpStatus status = submission.created() ? HttpStatus.CREATED : HttpStatus.OK;
         return ResponseEntity.status(status).location(location).body(payment);
+    }
+
+    @GetMapping("/{paymentId}/story")
+    PaymentStory.Story story(
+            @RequestHeader(name = HttpHeaders.AUTHORIZATION, required = false) String authorization,
+            @PathVariable UUID paymentId) {
+        return stories.tell(clients.require(authorization), paymentId);
     }
 
     @GetMapping("/{paymentId}")

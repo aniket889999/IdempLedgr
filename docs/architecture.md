@@ -65,6 +65,15 @@ slightly.
 `FOR UPDATE SKIP LOCKED` lets them claim different rows. Claim leases let work
 resume after a process stops, and the claim checks protect against stale results.
 
+## The demo comparison
+
+`POST /demo/comparison` exists only in demo mode. It adds a Toxiproxy fault that
+drops bank replies, then sends 20 payments through each ledger with the same
+`BankClient`. `TimeoutRefundLedger` is deliberately wrong and keeps its payments
+in memory. After the fault is removed, the ledger asks the bank about every
+reference. A loss is a refunded payment that the bank also credited. If the run
+does not finish, the page shows no result.
+
 ## Operator review and conflicts
 
 Each named operator has a token and a set of roles: `REVIEW`, `UPLOAD`,

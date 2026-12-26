@@ -167,16 +167,16 @@ public class PaymentService {
         }
     }
 
-    record Draft(UUID senderAccountId, String recipientReference, long amountPaise) {}
+    public record Draft(UUID senderAccountId, String recipientReference, long amountPaise) {}
 
-    record Payment(UUID id, UUID senderAccountId, String recipientReference, long amountPaise,
+    public record Payment(UUID id, UUID senderAccountId, String recipientReference, long amountPaise,
                    String state, OffsetDateTime createdAt, OffsetDateTime deadlineAt, boolean reviewRequired) {}
 
     record Posting(String type, OffsetDateTime postedAt) {}
 
     record PaymentDetails(Payment payment, List<Posting> history) {}
 
-    record Submission(Payment payment, boolean created) {}
+    public record Submission(Payment payment, boolean created) {}
 
     private record SavedRequest(Payment payment, byte[] requestHash) {}
 }
