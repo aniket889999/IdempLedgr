@@ -260,6 +260,11 @@ All five commands exited `0` on `task-8-resume` on 26 December 2026.
 | `./check-model.sh` | Model-checked 10,692 distinct safe states. The broken variant violated `NeverPaidAndRefunded` as expected. |
 | `docker compose config --quiet` | Compose configuration validated. |
 
+Nine tests were added after that run, for 112 in total. They cover the three-day
+retry count and every scenario in the live demo. They found that skipping a day
+during an outage froze the demo page, because it still retried every four
+seconds. The demo now uses the growing delay.
+
 The existing GitHub Actions workflow runs Maven `verify`, both model checks,
 the 1,000-run chaos command, and Compose validation.
 
