@@ -153,4 +153,9 @@ NeverPaidAndRefunded ==
 EventuallyResolved ==
     \A p \in Keys : (Unresolved(p) /\ BankFinal(p)) ~> Resolved(p)
 
+\* This model allows at most two credit sends and one client retry per payment.
+\* Java workers can reclaim expired jobs and may send the same credit more times.
+\* The model has no claim leases, multiple workers, CSV settlement imports, or
+\* contradictory bank records. See docs/evidence.md for mappings and test scope.
+
 =============================================================================
