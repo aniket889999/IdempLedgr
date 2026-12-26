@@ -4,10 +4,12 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 
+import dev.idempledgr.client.Clients;
 import dev.idempledgr.payment.PaymentService.Draft;
 import dev.idempledgr.payment.PaymentService.Payment;
 import dev.idempledgr.payment.PaymentService.PaymentDetails;
 import dev.idempledgr.payment.PaymentService.Submission;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -24,16 +26,19 @@ import tools.jackson.databind.JsonNode;
 @RequestMapping("/payments")
 public class PaymentController {
     private final PaymentService payments;
+    private final Clients clients;
 
-    public PaymentController(PaymentService payments) {
+    public PaymentController(PaymentService payments, Clients clients) {
         this.payments = payments;
+        this.clients = clients;
     }
 
     @PostMapping
     ResponseEntity<Payment> submit(
-            @RequestHeader("X-Client-Id") UUID clientId,
+            @RequestHeader(name = HttpHeaders.AUTHORIZATION, required = false) String authorization,
             @RequestHeader("Idempotency-Key") String key,
             @RequestBody PaymentBody body) {
+        UUID clientId = clients.require(authorization);
         if (key.isBlank() || key.length() > 128) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Idempotency-Key must be 1 to 128 characters");
         }
@@ -47,9 +52,9 @@ public class PaymentController {
 
     @GetMapping("/{paymentId}")
     PaymentDetails get(
-            @RequestHeader("X-Client-Id") UUID clientId,
+            @RequestHeader(name = HttpHeaders.AUTHORIZATION, required = false) String authorization,
             @PathVariable UUID paymentId) {
-        return payments.get(clientId, paymentId);
+        return payments.get(clients.require(authorization), paymentId);
     }
 
     record PaymentBody(UUID senderAccountId, JsonNode recipientReference, JsonNode amountPaise) {

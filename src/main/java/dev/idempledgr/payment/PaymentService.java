@@ -1,8 +1,6 @@
 package dev.idempledgr.payment;
 
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.OffsetDateTime;
@@ -11,6 +9,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
+import dev.idempledgr.Digests;
 import dev.idempledgr.ledger.LedgerPostings;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -144,11 +143,7 @@ public class PaymentService {
     private static byte[] hash(Draft draft) {
         // The UUID and integer cannot contain a line break. The reference is last.
         String canonical = draft.senderAccountId() + "\n" + draft.amountPaise() + "\n" + draft.recipientReference();
-        try {
-            return MessageDigest.getInstance("SHA-256").digest(canonical.getBytes(StandardCharsets.UTF_8));
-        } catch (NoSuchAlgorithmException error) {
-            throw new IllegalStateException("Java must provide SHA-256", error);
-        }
+        return Digests.sha256(canonical.getBytes(StandardCharsets.UTF_8));
     }
 
     record Draft(UUID senderAccountId, String recipientReference, long amountPaise) {}

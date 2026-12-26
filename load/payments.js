@@ -9,8 +9,6 @@ const virtualUsers = 20;
 const paymentsPerUser = iterations / virtualUsers;
 const settlementWaitMs = 30_000;
 const statusBatchSize = 5;
-const clientId = "00000000-0000-0000-0000-000000000701";
-const clientHeaders = { "X-Client-Id": clientId };
 const submitted = new Counter("payment_submissions");
 const accepted = new Counter("payments_accepted");
 const settled = new Counter("payments_settled");
@@ -37,6 +35,7 @@ export function setup() {
   const demo = response.json();
   if (demo.accounts.length !== 10 || !demo.ledger.healthy) fail("Expected ten demo accounts and a healthy ledger");
   return {
+    clientHeaders: { Authorization: `Bearer ${demo.clientToken}` },
     accounts: demo.accounts.map(account => account.id),
     total: demo.ledger.totalPaise,
     runId: String(Date.now()) + "-" + Math.random().toString(36).slice(2),
@@ -57,7 +56,7 @@ export default function (data) {
       amountPaise: 25,
     });
     const response = http.post(base + "/payments", payload, { headers: {
-      ...clientHeaders,
+      ...data.clientHeaders,
       "Content-Type": "application/json",
       "Idempotency-Key": data.runId + "-" + index,
     }, timeout: "5s" });
@@ -69,10 +68,10 @@ export default function (data) {
       ids.push(response.json("id"));
     }
   }
-  waitForSettlement(ids);
+  waitForSettlement(ids, data.clientHeaders);
 }
 
-function waitForSettlement(ids) {
+function waitForSettlement(ids, clientHeaders) {
   const deadline = Date.now() + settlementWaitMs;
   let outstanding = ids;
   while (outstanding.length > 0) {
