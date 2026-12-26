@@ -41,8 +41,12 @@ credit, no refund, and money conservation for the recovered payments.
 | --- | --- | --- |
 | Account ownership | `PaymentApiTest.aClientCannotDebitOrReadAnotherClientsAccount` | The owner can submit a payment and read the statement. Another client gets `404` for both. |
 | Operator tokens | `OutboxDeliveryTest.operatorEndpointsRefuseMissingAndWrongTokens` | Settlement upload and review reject unauthorized calls with `401`. Held money stays held. |
+| Client tokens | `PaymentApiTest.missingWrongAndRevokedTokensAreRefusedAndMoveNoMoney` | Missing, wrong, and revoked tokens get `401`. An operator can issue and revoke a token. |
+| Decline approval | `OutboxDeliveryTest.settlementFileRefundsOnlyTheRecordedFinalDeclineAndOnlyOnce`, `aWrongDeclineFileCannotRefundWhenTheBankSaysCredited`, and `approvalIsRefusedWhenTheBankHasNoRecordOfTheDecline` | The uploader cannot approve. A second operator’s approval refunds only after the live bank check allows it. |
+| Sealed audits | `DemoObservabilityTest.sealedPaymentsLeaveTheLiveCheckButStayInItsTotalsAndTheFullAudit` and `anIncompletePaymentIsNeverSealed` | Sealing changes no totals. Wrong sealed totals and damaged payments are both reported. |
+| Database outage | `OutboxDeliveryTest.aDatabaseOutageAnswersQuicklyAndTheSameKeyWorksAfterwards` | A stalled database gives `503` quickly. The same key creates one payment after recovery. |
 | Read-only review | `OutboxDeliveryTest.reviewListsOverduePaymentsWithTheirBankReplies` | Review includes the overdue payment, reason, check count, and saved `NOT_FOUND` reply. The payment remains held. |
-| Contradictory bank answers | `OutboxDeliveryTest.creditAfterAWrongDeclineFileIsRecordedAndMakesTheLedgerUnhealthy` | A wrong, authorized `DECLINED` file refunds. A later `CREDITED` reply or CSV exposes the conflict. Replaying the CSV leaves one affected reference in `BankAnswerConflict`. |
+| Contradictory bank answers | `OutboxDeliveryTest.creditAfterADeclineApprovedDuringABankOutageIsRecordedAndCanBeClosed` | Two operators approve a wrong decline while the bank is down. A later `CREDITED` reply or CSV exposes the conflict. Closing it needs an operator and a note, and moves no money. |
 | Parallel outbox workers | `OutboxDeliveryTest.aSilentBankDoesNotMakePaymentsWaitForEachOther` | Eight payments reach `UNKNOWN` within the same four-second wait even though replies are dropped. Each reference has one bank credit. |
 
 The ownership checks, operator tokens, review queue, and conflict records are
@@ -69,6 +73,7 @@ failed before the fix and passes after it.
 | 26 Dec 2026 | `05a2358` (merged) | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `./mvnw test` | 56 tests, zero failures, errors, or skips. Both hard-crash cases passed. | — | — |
 | 26 Dec 2026 | `05a2358` (merged) | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `docker compose run --rm --build k6` | 1,000 accepted and settled, zero HTTP failures, 69.34 ms POST p95. | 552.79/s | 4.991 s median, 6.419 s p95, 6.458 s slowest. |
 | 26 Dec 2026 | `07d5b84` (ownership fix) | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `./mvnw surefire:test -Dtest=…`, run as two parallel halves | 57 tests, zero failures, errors, or skips. Both hard-crash cases passed. | — | — |
+| 26 Dec 2026 | Limitation fixes (migration V6) | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `./check-model.sh` and `./mvnw surefire:test -Dtest=…`, as two parallel halves | Both model checks behaved as expected. 64 tests, zero failures, errors, or skips. | — | — |
 
 The [original load report](../load/results.md) records the setup and a separate
 single-payment outage recovery in 2.38 seconds after reconnect. The current k6
@@ -81,6 +86,26 @@ overlap the tail of the POST window. PostgreSQL transaction timestamps provide
 the settlement measurement. Each 26 December online run used a fresh, isolated
 Compose project with its own host ports. The measured rates apply to each run's
 setup.
+
+### Before and after the limitation fixes
+
+These runs compare `7f4b420` with the fixes on the same Mac, on battery power
+and with other apps open, so expect the numbers to vary between runs.
+
+| Measurement | Before | After |
+| --- | ---: | ---: |
+| `/invariants` with 228,826 and 204,004 payments | 1,929 ms | 6 ms |
+| Payment request while PostgreSQL is stopped | `500` after 30 s | `503` after 2.0 s |
+| Ten-second load, three alternating runs: payments fully settled per second | 215, 410, 466 | 728, 502, 555 |
+| Same runs: time to clear the backlog afterwards | 9.7 s, 21.4 s, 16.7 s | 2.4 s, 2.9 s, 2.8 s |
+| k6, three alternating runs: settlement p95 | 1.39 s, 1.32 s, 1.35 s | 1.07 s, 1.15 s, 0.57 s |
+| k6, same runs: acceptance rate | 1,754/s, 1,916/s, 1,548/s | 608/s, 1,122/s, 702/s |
+| k6, same runs: POST p95 | 19 ms, 18 ms, 26 ms | 62 ms, 35 ms, 57 ms |
+
+The fixes trade peak acceptance speed for faster settlement, because settlement
+now runs alongside new payments and shares the same database. The health check
+reads 6 ms after the planner statistics refresh. It took 120 ms just after
+200,000 seeded payments were sealed in 39.7 seconds.
 
 ### Hard-crash repetitions before merge
 
@@ -104,17 +129,23 @@ the ledger showed `UNKNOWN` with 3,500 paise held. Restoring replies changed
 that same payment to `PAID`. Its reference appeared once in the bank’s CSV.
 
 For the last recorded scene, a different payment was `UNKNOWN` in the ledger
-and `CREDITED` at the simulator. Uploading a wrong `DECLINED` row returned
+and `CREDITED` at the simulator. At that version, uploading a wrong `DECLINED` row returned
 `RESOLVED` and refunded it. Uploading the genuine `CREDITED` row then returned
 `FINAL_ANSWER_CONFLICT`, recorded one affected reference, and made the ledger
-unhealthy. The UI showed the conflict under **Needs review**. See the
-[demo script](demo-script.md) for the exact sequence.
+unhealthy. The UI showed the conflict under **Needs review**. A second operator
+must now approve such a row, so the current [demo script](demo-script.md) shows
+the wrong file being stopped.
 
 ## What this prototype does not do
 
 - It uses synthetic accounts and a simulated bank. It has no connection to a
   real bank, UPI, or NPCI.
-- `X-Client-Id` is a caller identifier for this demo. It provides no login or
-  verified identity.
+- Client and operator tokens are shared secrets. There are no user accounts,
+  roles, token expiry, or sign-in through an identity provider. The demo page
+  receives the demo client’s token because it uses synthetic money on localhost.
+- Two operators can still approve a wrong decline while the bank gives no reply.
+  The ledger flags it if a contradicting answer arrives later.
+- Payments can be accepted faster than they are settled under sustained load.
+  `idempledgr_payments_undispatched` shows the backlog.
 - The 24-hour review timer flags a payment for review. RBI's T+1 obligations
   are outside the scope of this timer and prototype.

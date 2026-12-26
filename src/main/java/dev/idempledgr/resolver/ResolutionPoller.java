@@ -1,28 +1,33 @@
 package dev.idempledgr.resolver;
 
-import dev.idempledgr.polling.ParallelPoll;
+import java.time.Duration;
+
+import dev.idempledgr.polling.WorkerPool;
 import jakarta.annotation.PreDestroy;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 
 @Component
 @ConditionalOnProperty(name = "idempledgr.resolver.enabled", matchIfMissing = true)
 class ResolutionPoller {
-    private final UnknownPaymentResolver resolver;
-    private final ParallelPoll poll = new ParallelPoll();
+    private final WorkerPool pool;
 
-    ResolutionPoller(UnknownPaymentResolver resolver) {
-        this.resolver = resolver;
+    ResolutionPoller(UnknownPaymentResolver resolver,
+                     @Value("${idempledgr.resolver.workers:8}") int workers,
+                     @Value("${idempledgr.resolver.poll-interval:250ms}") Duration interval) {
+        this.pool = new WorkerPool("Resolver", workers, interval, resolver::resolveNext);
     }
 
-    @Scheduled(fixedDelayString = "${idempledgr.resolver.poll-interval:250ms}")
-    void check() {
-        poll.run(resolver::resolveNext);
+    @EventListener(ApplicationReadyEvent.class)
+    void start() {
+        pool.start();
     }
 
     @PreDestroy
     void stop() {
-        poll.close();
+        pool.close();
     }
 }

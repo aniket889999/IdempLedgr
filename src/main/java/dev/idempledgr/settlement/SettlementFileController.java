@@ -4,14 +4,13 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import dev.idempledgr.Digests;
 import dev.idempledgr.bank.BankProtocol;
 import dev.idempledgr.bank.BankProtocol.Outcome;
 import dev.idempledgr.bank.BankProtocol.SettlementLine;
@@ -19,6 +18,7 @@ import dev.idempledgr.operator.Operators;
 import dev.idempledgr.settlement.SettlementImporter.Result;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
@@ -30,10 +30,12 @@ class SettlementFileController {
 
     private final SettlementImporter importer;
     private final Operators operators;
+    private final DeclineApprovals declines;
 
-    SettlementFileController(SettlementImporter importer, Operators operators) {
+    SettlementFileController(SettlementImporter importer, Operators operators, DeclineApprovals declines) {
         this.importer = importer;
         this.operators = operators;
+        this.declines = declines;
     }
 
     @PostMapping(value = "/settlement-files", consumes = "text/csv")
@@ -45,12 +47,13 @@ class SettlementFileController {
             throw new ResponseStatusException(HttpStatus.CONTENT_TOO_LARGE, "Settlement CSV must be at most 1 MiB");
         }
         List<NumberedLine> parsed = parse(bytes);
-        UUID uploadId = importer.recordUpload(operator, sha256(bytes));
+        UUID uploadId = importer.recordUpload(operator, Digests.sha256(bytes));
 
         List<RowResult> results = new ArrayList<>(parsed.size());
         int resolved = 0;
         int alreadyFinal = 0;
         int duplicates = 0;
+        int awaitingApproval = 0;
         int rejected = 0;
         for (NumberedLine row : parsed) {
             Result result = importer.importLine(row.line(), uploadId);
@@ -59,18 +62,17 @@ class SettlementFileController {
                 case RESOLVED -> resolved++;
                 case ALREADY_FINAL -> alreadyFinal++;
                 case DUPLICATE -> duplicates++;
+                case AWAITING_APPROVAL -> awaitingApproval++;
                 default -> rejected++;
             }
         }
-        return new ImportReport(parsed.size(), resolved, alreadyFinal, duplicates, rejected, results);
+        return new ImportReport(parsed.size(), resolved, alreadyFinal, duplicates, awaitingApproval, rejected, results);
     }
 
-    private static byte[] sha256(byte[] bytes) {
-        try {
-            return MessageDigest.getInstance("SHA-256").digest(bytes);
-        } catch (NoSuchAlgorithmException error) {
-            throw new IllegalStateException("Java must provide SHA-256", error);
-        }
+    @PostMapping("/settlement-declines/{reference}/approval")
+    DeclineApprovals.Decision approveDecline(@RequestHeader(name = Operators.HEADER, required = false) String token,
+                                             @PathVariable UUID reference) {
+        return declines.approve(reference, operators.require(token));
     }
 
     private List<NumberedLine> parse(byte[] bytes) {
@@ -129,7 +131,8 @@ class SettlementFileController {
                 "CSV line " + number + " needs a bank UUID, CREDITED or DECLINED, and positive whole paise");
     }
 
-    record ImportReport(int rows, int resolved, int alreadyFinal, int duplicates, int rejected, List<RowResult> results) {}
+    record ImportReport(int rows, int resolved, int alreadyFinal, int duplicates, int awaitingApproval,
+                        int rejected, List<RowResult> results) {}
 
     record RowResult(int line, UUID bankReference, Result result) {}
 
