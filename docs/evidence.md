@@ -35,16 +35,38 @@ bank credit while the simulator delays and drops its reply. Both cases kill the
 ledger process and restart on the same database. They check one hold, one bank
 credit, no refund, and money conservation for the recovered payments.
 
+## Additional Java tests after the merge
+
+| Behavior | Test | What it checks |
+| --- | --- | --- |
+| Account ownership | `PaymentApiTest.aClientCannotDebitOrReadAnotherClientsAccount` | The owner can submit a payment and read the statement. Another client gets `404` for both. |
+| Operator tokens | `OutboxDeliveryTest.operatorEndpointsRefuseMissingAndWrongTokens` | Settlement upload and review reject unauthorized calls with `401`. Held money stays held. |
+| Read-only review | `OutboxDeliveryTest.reviewListsOverduePaymentsWithTheirBankReplies` | Review includes the overdue payment, reason, check count, and saved `NOT_FOUND` reply. The payment remains held. |
+| Contradictory bank answers | `OutboxDeliveryTest.creditAfterAWrongDeclineFileIsRecordedAndMakesTheLedgerUnhealthy` | A wrong, authorized `DECLINED` file refunds. A later `CREDITED` reply or CSV exposes the conflict. Replaying the CSV leaves one affected reference in `BankAnswerConflict`. |
+| Parallel outbox workers | `OutboxDeliveryTest.aSilentBankDoesNotMakePaymentsWaitForEachOther` | Eight payments reach `UNKNOWN` within the same four-second wait even though replies are dropped. Each reference has one bank credit. |
+
+The ownership checks, operator tokens, review queue, and conflict records are
+Java and PostgreSQL behavior outside the TLA+ model.
+
+The isolated Compose rehearsal also checked an ownership edge case. A fresh
+request against another client’s account returned `404`. Sending the same
+request with an idempotency key already used by the caller returned `422`
+through the request mismatch check. Neither request created a payment on the
+other client’s account.
+
 ## Recorded results
 
 | Date | Source | Hardware | Command | Result | Acceptance rate | Time to settle |
 | --- | --- | --- | --- | --- | --- | --- |
 | 24 Dec 2026 | `22f6dfb` | Apple M4, 10 cores, 16 GiB, macOS | `docker run --rm -i grafana/k6:1.3.0 run --quiet -e BASE_URL=http://host.docker.internal:8080 - < load/payments.js` | 1,000 accepted, zero HTTP failures, 49.08 ms POST p95. All later reached `PAID`. | 636.26/s | This run did not record a settlement distribution. |
-| 26 Dec 2026 | `1560e45` | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `./check-model.sh` | Safe model checked 10,692 distinct states in 1 second. The broken model reached its expected violation in six states. | — | — |
-| 26 Dec 2026 | `1560e45` | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `docker compose run --rm --build k6` | 1,000 accepted and settled, zero HTTP failures, 85.60 ms POST p95. | 526.59/s | 10.814 s median, 13.259 s p95, 13.454 s slowest. |
-| 26 Dec 2026 | `1560e45` | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `docker compose run --rm k6` with the bank link offline | Expected exit `99`. The API accepted 1,000 payments and the run observed zero settlements before its timeout. | — | The 30-second settlement wait expired. |
-| 26 Dec 2026 | `1560e45` | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `./mvnw -Dtest=HardCrashRecoveryTest test`, five runs | Both hard-crash cases passed in each run. See the durations below. | — | — |
-| 26 Dec 2026 | `1560e45` | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `./mvnw test` | 51 tests, zero failures, errors, or skips. | — | — |
+| 26 Dec 2026 | `1560e45` (before merge) | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `./check-model.sh` | Safe model checked 10,692 distinct states in 1 second. The broken model reached its expected violation in six states. | — | — |
+| 26 Dec 2026 | `1560e45` (before merge) | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `docker compose run --rm --build k6` | 1,000 accepted and settled, zero HTTP failures, 85.60 ms POST p95. | 526.59/s | 10.814 s median, 13.259 s p95, 13.454 s slowest. |
+| 26 Dec 2026 | `1560e45` (before merge) | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `docker compose run --rm k6` with the bank link offline | Expected exit `99`. The API accepted 1,000 payments and the run observed zero settlements before its timeout. | — | The 30-second settlement wait expired. |
+| 26 Dec 2026 | `1560e45` (before merge) | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `./mvnw -Dtest=HardCrashRecoveryTest test`, five runs | Both hard-crash cases passed in each run. See the durations below. | — | — |
+| 26 Dec 2026 | `1560e45` (before merge) | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `./mvnw test` | 51 tests, zero failures, errors, or skips. | — | — |
+| 26 Dec 2026 | `05a2358` (merged) | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `./check-model.sh` | Safe model checked 10,692 distinct states in 1 second. The broken model reached the expected `NeverPaidAndRefunded` violation in six states. | — | — |
+| 26 Dec 2026 | `05a2358` (merged) | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `./mvnw test` | 56 tests, zero failures, errors, or skips. Both hard-crash cases passed. | — | — |
+| 26 Dec 2026 | `05a2358` (merged) | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `docker compose run --rm --build k6` | 1,000 accepted and settled, zero HTTP failures, 69.34 ms POST p95. | 552.79/s | 4.991 s median, 6.419 s p95, 6.458 s slowest. |
 
 The [original load report](../load/results.md) records the setup and a separate
 single-payment outage recovery in 2.38 seconds after reconnect. The current k6
@@ -54,10 +76,11 @@ for its accepted payments to leave `PENDING` or `UNKNOWN`. A timeout or any fina
 state other than `PAID` fails the online-bank workload. Acceptance rate uses the
 window from the first POST start to the last HTTP `201`. Status polling can
 overlap the tail of the POST window. PostgreSQL transaction timestamps provide
-the settlement measurement. The 26 December run used a fresh, isolated Compose
-project with its own host ports. The measured rates apply to each run's setup.
+the settlement measurement. Each 26 December online run used a fresh, isolated
+Compose project with its own host ports. The measured rates apply to each run's
+setup.
 
-### Hard-crash repetitions
+### Hard-crash repetitions before merge
 
 All five runs exited `0`. The time column is Surefire's duration for the two-test
 class. Each burst recovered all 12 acknowledged payments to `PAID` and showed
@@ -71,6 +94,19 @@ credit and recovered to `PAID` without a second credit.
 | 3 | 2 | 0 | 0 | 0 | 32.74 s |
 | 4 | 2 | 0 | 0 | 0 | 31.09 s |
 | 5 | 2 | 0 | 0 | 0 | 28.92 s |
+
+### Merged demo rehearsal
+
+With downstream bank replies blocked, the simulator showed `CREDITED` while
+the ledger showed `UNKNOWN` with 3,500 paise held. Restoring replies changed
+that same payment to `PAID`. Its reference appeared once in the bank’s CSV.
+
+For the last recorded scene, a different payment was `UNKNOWN` in the ledger
+and `CREDITED` at the simulator. Uploading a wrong `DECLINED` row returned
+`RESOLVED` and refunded it. Uploading the genuine `CREDITED` row then returned
+`FINAL_ANSWER_CONFLICT`, recorded one affected reference, and made the ledger
+unhealthy. The UI showed the conflict under **Needs review**. See the
+[demo script](demo-script.md) for the exact sequence.
 
 ## What this prototype does not do
 
