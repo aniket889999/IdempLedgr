@@ -69,10 +69,10 @@ failed before the fix and passes after it.
 | 26 Dec 2026 | `1560e45` (before merge) | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `docker compose run --rm k6` with the bank link offline | Expected exit `99`. The API accepted 1,000 payments and the run observed zero settlements before its timeout. | — | The 30-second settlement wait expired. |
 | 26 Dec 2026 | `1560e45` (before merge) | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `./mvnw -Dtest=HardCrashRecoveryTest test`, five runs | Both hard-crash cases passed in each run. See the durations below. | — | — |
 | 26 Dec 2026 | `1560e45` (before merge) | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `./mvnw test` | 51 tests, zero failures, errors, or skips. | — | — |
-| 26 Dec 2026 | `05a2358` (merged) | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `./check-model.sh` | Safe model checked 10,692 distinct states in 1 second. The broken model reached the expected `NeverPaidAndRefunded` violation in six states. | — | — |
-| 26 Dec 2026 | `05a2358` (merged) | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `./mvnw test` | 56 tests, zero failures, errors, or skips. Both hard-crash cases passed. | — | — |
-| 26 Dec 2026 | `05a2358` (merged) | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `docker compose run --rm --build k6` | 1,000 accepted and settled, zero HTTP failures, 69.34 ms POST p95. | 552.79/s | 4.991 s median, 6.419 s p95, 6.458 s slowest. |
-| 26 Dec 2026 | `07d5b84` (ownership fix) | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `./mvnw surefire:test -Dtest=…`, run as two parallel halves | 57 tests, zero failures, errors, or skips. Both hard-crash cases passed. | — | — |
+| 26 Dec 2026 | `345b163` (merged) | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `./check-model.sh` | Safe model checked 10,692 distinct states in 1 second. The broken model reached the expected `NeverPaidAndRefunded` violation in six states. | — | — |
+| 26 Dec 2026 | `345b163` (merged) | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `./mvnw test` | 56 tests, zero failures, errors, or skips. Both hard-crash cases passed. | — | — |
+| 26 Dec 2026 | `345b163` (merged) | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `docker compose run --rm --build k6` | 1,000 accepted and settled, zero HTTP failures, 69.34 ms POST p95. | 552.79/s | 4.991 s median, 6.419 s p95, 6.458 s slowest. |
+| 26 Dec 2026 | `e48f943` (ownership fix) | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `./mvnw surefire:test -Dtest=…`, run as two parallel halves | 57 tests, zero failures, errors, or skips. Both hard-crash cases passed. | — | — |
 | 26 Dec 2026 | Limitation fixes (migration V6) | Apple M4, 10 cores, 16 GiB, macOS 27.2.1 | `./check-model.sh` and `./mvnw surefire:test -Dtest=…`, as two parallel halves | Both model checks behaved as expected. 64 tests, zero failures, errors, or skips. | — | — |
 
 The [original load report](../load/results.md) records the setup and a separate
@@ -89,7 +89,7 @@ setup.
 
 ### Before and after the limitation fixes
 
-These runs compare `7f4b420` with the fixes on the same Mac, on battery power
+These runs compare `fe7f723` with the fixes on the same Mac, on battery power
 and with other apps open, so expect the numbers to vary between runs.
 
 | Measurement | Before | After |
