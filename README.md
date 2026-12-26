@@ -1,7 +1,8 @@
 # IdempLedgr
 
-IdempLedgr is a UPI-style payment ledger. A payment can be refunded only after a
-final bank decline. A timeout or `NOT_FOUND` keeps the money in transit.
+IdempLedgr is a UPI-style payment ledger. A refund requires a final `DECLINED`
+answer, which can come from the bank or an operator’s settlement file. A
+timeout or `NOT_FOUND` keeps the money in transit.
 
 ## Run the demo
 
@@ -21,11 +22,11 @@ docker compose up --build --wait
 Try **Pay** and **Retry same key**. Check that the payment ID and sender balance
 stay the same after the retry. Select **Run 1,000 payments** and watch the total
 funds stay constant. Then select **Disconnect bank** and **Pay**. Wait for
-`UNKNOWN` and the 24-hour review countdown. Select **Reconnect bank** and watch
+`UNKNOWN` and the 24-hour review timer. Select **Reconnect bank** and watch
 the same payment become `PAID`.
 
-See the [architecture page](docs/architecture.md) and the
-[short demo video](docs/idempledgr-demo.mp4).
+See the [architecture page](docs/architecture.md), [test and model evidence](docs/evidence.md),
+[two-minute demo script](docs/demo-script.md), and [original demo video](docs/idempledgr-demo.mp4).
 
 Run the included k6 load test with the bank link online. Run it and the browser
 burst separately because each checks the ledger totals around its own batch.
@@ -49,6 +50,9 @@ project root. GitHub Actions runs these checks on pushes and pull requests.
 ./check-model.sh
 ./mvnw test
 ```
+
+Use `./mvnw -Dtest=HardCrashRecoveryTest test` to run the two cases that kill the
+ledger as a separate Java process and restart it against the same database.
 
 ## Step 1 · TLA+ model
 
@@ -127,23 +131,33 @@ accounts with up to 100 HTTP requests in flight. The first test expects one debi
 and one payment ID. The second checks that every sender's balance stays
 nonnegative and the total money is conserved.
 
-Both endpoints take an `X-Client-Id` header containing a UUID for the simulated
-caller. The demo uses this ID to scope payment reads and idempotency keys.
+Both payment endpoints take `X-Client-Id`, a UUID for the simulated caller.
+`POST /payments` requires the ID that owns the sender account.
+`GET /payments/{id}` requires the original submitting client. The demo accounts
+belong to `00000000-0000-0000-0000-000000000701`. `X-Client-Id` scopes requests
+and idempotency keys in the demo. It provides no login or verified identity.
 
 | Request | Result |
 | --- | --- |
 | `POST /payments` with a new `Idempotency-Key` and sufficient funds | `201` with a `PENDING` payment and its `Location` |
 | Same client, key, and valid body again | `200` with the original payment ID and current state |
 | Same client and key with a different valid body | `422` |
+| New payment from a caller who does not own the sender account | `404` |
 | Insufficient funds | `422`; the key is available for a later request |
 | `GET /payments/{id}` as the original client | `200` with the payment, deadline, review flag, and posting history |
+| `GET /payments/{id}` as another client | `404` |
 
-An example JSON body for `POST /payments` uses a funded test account ID.
-Send `amountPaise` as a positive JSON integer and use `Content-Type: application/json`.
+An ownership edge case remains. Reusing one of the caller’s existing keys with
+an unowned sender returns `422` through the request mismatch check. The request
+creates no payment or debit.
+
+This example body uses the first funded Compose demo account. Send it with the
+demo `X-Client-Id`, an `Idempotency-Key`, and `Content-Type: application/json`.
+`amountPaise` is a positive JSON integer.
 
 ```json
 {
-  "senderAccountId": "11111111-1111-1111-1111-111111111111",
+  "senderAccountId": "00000000-0000-0000-0000-000000000065",
   "recipientReference": "demo-receiver",
   "amountPaise": 3500
 }
@@ -163,11 +177,12 @@ Run the tests with Docker Desktop running.
 ./mvnw test
 ```
 
-The worker briefly claims an outbox row in PostgreSQL, then sends its credit over
-HTTP. If the worker stops before recording the result, the claim expires and
-another worker sends the same payment ID as the bank reference. The simulator
-stores one final answer per reference. Its `CREDITED` row also represents the
-receiver's simulated credit.
+The outbox and resolver each run a batch of up to eight virtual workers per poll.
+PostgreSQL uses `SKIP LOCKED` to let workers claim different rows. An outbox
+worker claims a row briefly, then sends its credit over HTTP. If it stops before
+recording the result, the claim expires and another worker can send the same
+payment ID as the bank reference. The simulator stores one final answer per
+reference. Its `CREDITED` row also represents the receiver's simulated credit.
 
 The ledger settles a hold on `CREDITED` and refunds on `DECLINED`. A missing,
 invalid, or `NOT_FOUND` reply leaves the payment `UNKNOWN` and the funds in
@@ -183,10 +198,18 @@ Build the executable jars with `./mvnw package`. Set
 applications can use the same database. The simulator uses a separate
 `bank_simulator` schema and migration history.
 
-Run each command in its own terminal with those settings.
+Run the simulator in one terminal with those datasource settings.
 
 ```sh
 java -jar target/idemp-ledgr-0.1.0-SNAPSHOT-bank-simulator.jar
+```
+
+In the ledger terminal, set the datasource and a named operator token before
+starting the jar. Use `IDEMPLEDGR_OPERATORS_<NAME>` for each operator. This
+example calls the operator `demo` and uses the same synthetic token as Compose.
+
+```sh
+export IDEMPLEDGR_OPERATORS_DEMO=idempledgr-local-operator
 java -jar target/idemp-ledgr-0.1.0-SNAPSHOT.jar
 ```
 
@@ -238,11 +261,14 @@ Run the integration tests with Docker Desktop running.
 
 The simulator exports its recorded final answers for a UTC day. The default is
 today. Add `?date=YYYY-MM-DD` to select another day. Use the simulator's export
-as the authoritative file for this demo.
+as the authoritative file for this demo. Uploads require `X-Operator-Token`.
+Missing or invalid tokens return `401`. The following command uses the Compose
+default. If you set `IDEMPLEDGR_OPERATOR_TOKEN` in Compose, use that value.
 
 ```sh
 curl -fsS http://127.0.0.1:8081/settlement-file -o settlement.csv
-curl --fail-with-body -H 'Content-Type: text/csv' --data-binary @settlement.csv \
+curl --fail-with-body -H 'Content-Type: text/csv' \
+  -H 'X-Operator-Token: idempledgr-local-operator' --data-binary @settlement.csv \
   http://127.0.0.1:8080/settlement-files
 ```
 
@@ -259,28 +285,52 @@ then records its settlement evidence and posting in one transaction.
 Replays are counted as duplicates, and a matching already-final payment can
 be reconciled without adding ledger entries.
 
-The response lists a result for each row. Unknown references, mismatched
-amounts, pending payments, and conflicting answers are reported without
-applying that row. A payment missing from the file keeps its current state.
+The response lists a result for each row. A pending payment is reported without
+applying its row. Unknown references, mismatched amounts, and conflicting rows
+are saved in `settlement_conflicts`. Uploads record the operator who sent them.
+A payment missing from the file keeps its current state.
+
+The importer trusts a valid operator’s final answer for an `UNKNOWN` payment.
+A wrong `DECLINED` row can therefore refund a payment already credited at the
+bank. The ledger flags the mismatch only after it receives a contradicting final
+answer through a bank reply or settlement import. `BankAnswerConflict` marks
+`/invariants` unhealthy for conflicting final answers. There is no way to close
+a conflict in the prototype, so the ledger stays unhealthy while it remains.
 
 ## Step 7 · Demo screen, metrics, and load test
 
 `GET /invariants` compares current funds and ledger postings with recorded
 opening balances. The migration derives older opening balances from their
-current balances and existing entries. `GET /accounts/{id}/entries` returns the
-latest 100 statement lines and the account balance.
+current balances and existing entries. `GET /accounts/{id}/entries` requires
+the account owner’s `X-Client-Id`. It returns the latest 100 statement lines and
+the balance. Other clients receive `404`.
+
+`GET /review` uses the same `X-Operator-Token` as the settlement upload. It shows
+overdue `UNKNOWN` payments and their latest replies, plus saved conflicts and
+the operator who uploaded a conflicting file. The endpoint is read-only. The
+demo page also shows this evidence under **Needs review** when items exist.
+
+```sh
+curl -fsS -H 'X-Operator-Token: idempledgr-local-operator' http://127.0.0.1:8080/review
+```
+
+The demo keeps the same idempotency key across a page reload when the first
+submission gets no definite answer. **Retry same key** reuses that request.
 
 Grafana shows the number of unknown payments, the age of the oldest unknown
 payment, overdue payments, invariant violations, accepted payments per second,
 and p95 latency.
 
 The benchmark sends 1,000 payments across ten synthetic accounts with 20 virtual
-users. The script checks that every payment is accepted and that the total funds
-and ledger invariants hold after the run. The p95 is the duration of the payment
-POST, which acknowledges the ledger commit.
+users. The script checks that each payment is accepted and becomes `PAID` and
+that the ledger remains healthy. Each virtual user polls its own accepted payments
+for up to 30 seconds after submitting its batch. The output reports the payment
+POST p95 and settlement times. Settlement time comes from the payment and its
+`SETTLE` posting timestamps in PostgreSQL.
 
-See the [recorded run](load/results.md) for the measured results and hardware.
+See [test and model evidence](docs/evidence.md) for measured results and the
+[original load run](load/results.md) for its earlier benchmark setup.
 
 ## AI disclosure
 
-See [AI_DISCLOSURE.md](AI_DISCLOSURE.md) for the files authored with AI assistance.
+See [AI_DISCLOSURE.md](AI_DISCLOSURE.md) for the project’s AI disclosure.

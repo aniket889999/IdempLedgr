@@ -12,11 +12,13 @@ flowchart LR
         outbox[Outbox worker]
         resolver[UNKNOWN resolver]
         importer[Settlement CSV importer]
+        review[Operator review]
     end
     api --> db[(PostgreSQL ledger schema)]
     outbox <--> db
     resolver <--> db
     importer --> db
+    review --> db
     outbox --> proxy[Toxiproxy]
     resolver --> proxy
     proxy --> bank[Bank simulator]
@@ -33,9 +35,12 @@ the web interfaces on localhost and keeps PostgreSQL on the Compose network.
 
 ## How a payment moves
 
-1. The API scopes an idempotency key to a simulated client. A retry with the
-   same body gets the saved payment ID. Reusing the key with a different body
-   returns HTTP `422`.
+1. The API requires `X-Client-Id` to match the sender account’s
+   `owner_client_id`. The same check protects account statements. Other
+   clients receive `404`. The API scopes an idempotency key to the client. A
+   retry with the same body gets the saved payment ID. Reusing the key with a
+   different body returns `422`. The browser keeps an unanswered submission's
+   key across a reload.
 2. PostgreSQL locks the sender account before checking funds. The debit, the
    two ledger entries, the payment row, and the outbox row commit in one
    transaction. Amounts use whole paise stored as `BIGINT`.
@@ -46,16 +51,35 @@ the web interfaces on localhost and keeps PostgreSQL on the Compose network.
    `NOT_FOUND`, the resolver resends the original credit using the same ID.
    Silence keeps the money held and schedules another check. An expired
    claim cannot overwrite a newer worker’s result.
-5. An uploaded settlement CSV from the simulator gives the ledger another way
-   to apply a final answer. The importer records each matching row and its
-   posting in one transaction. It reports duplicates and conflicts.
+5. A settlement CSV gives the ledger another way to apply a final answer. An
+   operator submits it with `X-Operator-Token`. The ledger records the named
+   operator and file digest. Each matching row and its posting commit in one
+   transaction. The importer records contradictory rows as evidence.
+
+Both the outbox and the resolver run up to eight virtual workers per poll.
+`FOR UPDATE SKIP LOCKED` lets them claim different rows. Claim leases let work
+resume after a process stops, and the claim checks protect against stale results.
+
+## Operator review and conflicts
+
+`GET /review` requires a named operator token. It shows overdue `UNKNOWN`
+payments, recent bank replies, and rows saved in `settlement_conflicts`. It is
+read-only. The demo also shows that evidence under **Needs review**.
+
+A valid operator can upload a wrong `DECLINED` answer while a payment is
+`UNKNOWN`, and the ledger will refund it. The mismatch is flagged only when a
+contradicting final answer reaches the ledger. A bank reply or settlement file
+can record the disagreement without moving money again. `BankAnswerConflict`
+counts distinct references with a final-answer or stored-line conflict and
+makes `/invariants` unhealthy. Conflicts remain open in this prototype, so the
+unhealthy status persists. The ledger has no endpoint to close a conflict.
 
 ## What each state means
 
 | State | Where the money is |
 | --- | --- |
 | `PENDING` | Held in transit while the outbox worker sends the credit. |
-| `UNKNOWN` | Still held while the ledger waits for a final bank answer. After 24 hours it is flagged for review and polling continues. |
+| `UNKNOWN` | Still held while the ledger waits for a final bank answer. The 24-hour review timer flags the payment for review and polling continues. |
 | `PAID` | Moved to settlement after a final bank credit. |
 | `REFUNDED` | Returned to the sender after a final bank decline. |
 
@@ -73,7 +97,10 @@ when it applies the final answer.
   credit arriving after the sender was refunded.
 - JUnit tests exercise real PostgreSQL through Testcontainers. They cover
   concurrent retries, lost replies, restarts, recovery, and settlement imports.
-- The [k6 run](../load/results.md) measures payment acceptance latency and
-  checks conservation after 1,000 payments on the recorded hardware.
+- The hard-crash tests force-kill a separate ledger process during a burst and
+  after a bank credit. A restarted ledger recovers the acknowledged payments.
+- k6 measures payment acceptance and settlement and checks conservation after
+  1,000 payments. The evidence page records the hardware and measured results.
 
-See the [README](../README.md#run-the-demo) to start the stack or watch the demo.
+See the [evidence page](evidence.md) for the model-to-code comparison and
+[README](../README.md#run-the-demo) to start the stack or watch the demo.
