@@ -1,22 +1,33 @@
 import http from "k6/http";
-import { check, fail } from "k6";
+import { check, fail, sleep } from "k6";
 import exec from "k6/execution";
 import { Counter, Trend } from "k6/metrics";
 
 const base = __ENV.BASE_URL || "http://127.0.0.1:8080";
 const iterations = 1000;
+const virtualUsers = 20;
+const paymentsPerUser = iterations / virtualUsers;
+const settlementWaitMs = 30_000;
+const statusBatchSize = 5;
 const clientId = "00000000-0000-0000-0000-000000000701";
+const clientHeaders = { "X-Client-Id": clientId };
+const submitted = new Counter("payment_submissions");
 const accepted = new Counter("payments_accepted");
+const settled = new Counter("payments_settled");
 const latency = new Trend("payment_post_duration", true);
+const firstPost = new Trend("payment_batch_post_start", true);
+const lastAcceptance = new Trend("payment_batch_acceptance_end", true);
+const settlementTime = new Trend("payment_settlement_time", true);
 
 export const options = {
   scenarios: {
-    payments: { executor: "shared-iterations", vus: 20, iterations, maxDuration: "1m" },
+    payments: { executor: "per-vu-iterations", vus: virtualUsers, iterations: 1, maxDuration: "2m" },
   },
   thresholds: {
     checks: ["rate==1"],
     http_req_failed: ["rate==0"],
     payments_accepted: ["count==1000"],
+    payments_settled: ["count==1000"],
   },
 };
 
@@ -33,20 +44,70 @@ export function setup() {
 }
 
 export default function (data) {
-  const index = exec.scenario.iterationInTest;
-  const fields = JSON.stringify({
-    senderAccountId: data.accounts[index % data.accounts.length],
-    recipientReference: "load-test-recipient",
-  });
-  const payload = fields.slice(0, -1) + ',"amountPaise":25}';
-  const response = http.post(base + "/payments", payload, { headers: {
-    "Content-Type": "application/json",
-    "X-Client-Id": clientId,
-    "Idempotency-Key": data.runId + "-" + index,
-  } });
-  latency.add(response.timings.duration);
-  if (check(response, { "payment committed with HTTP 201": result => result.status === 201 })) {
-    accepted.add(1);
+  // Keep the IDs returned to this virtual user for read-only status checks.
+  const ids = [];
+  const batch = exec.scenario.iterationInTest;
+  const scenarioStart = exec.scenario.startTime;
+  firstPost.add(Date.now() - scenarioStart);
+  for (let offset = 0; offset < paymentsPerUser; offset++) {
+    const index = offset * virtualUsers + batch;
+    const payload = JSON.stringify({
+      senderAccountId: data.accounts[(offset + batch) % data.accounts.length],
+      recipientReference: "load-test-recipient",
+      amountPaise: 25,
+    });
+    const response = http.post(base + "/payments", payload, { headers: {
+      ...clientHeaders,
+      "Content-Type": "application/json",
+      "Idempotency-Key": data.runId + "-" + index,
+    }, timeout: "5s" });
+    submitted.add(1);
+    latency.add(response.timings.duration);
+    if (check(response, { "payment committed with HTTP 201": result => result.status === 201 })) {
+      lastAcceptance.add(Date.now() - scenarioStart);
+      accepted.add(1);
+      ids.push(response.json("id"));
+    }
+  }
+  waitForSettlement(ids);
+}
+
+function waitForSettlement(ids) {
+  const deadline = Date.now() + settlementWaitMs;
+  let outstanding = ids;
+  while (outstanding.length > 0) {
+    const next = [];
+    for (let offset = 0; offset < outstanding.length; offset += statusBatchSize) {
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) {
+        fail(`Settlement exceeded ${settlementWaitMs} ms for ${next.length + outstanding.length - offset} accepted payments`);
+      }
+      const batch = outstanding.slice(offset, offset + statusBatchSize);
+      const responses = http.batch(batch.map(id => ({
+        method: "GET",
+        url: `${base}/payments/${id}`,
+        params: { headers: clientHeaders, timeout: `${Math.min(remainingMs, 2000)}ms`, tags: { name: "GET /payments/{id}" } },
+      })));
+      if (Date.now() > deadline) fail(`Settlement did not finish within ${settlementWaitMs} ms`);
+      responses.forEach((response, index) => {
+        const id = batch[index];
+        if (response.status !== 200) fail(`Could not read ${id}: HTTP ${response.status}`);
+        const details = response.json();
+        const state = details.payment.state;
+        if (state === "PENDING" || state === "UNKNOWN") {
+          next.push(id);
+          return;
+        }
+        if (state !== "PAID") fail(`Expected ${id} to become PAID, got ${state}`);
+        const posting = details.history.find(entry => entry.type === "SETTLE");
+        const millis = Date.parse(posting?.postedAt) - Date.parse(details.payment.createdAt);
+        if (!Number.isFinite(millis) || millis < 0) fail(`Missing or invalid settlement timestamps for ${id}`);
+        settlementTime.add(millis);
+        settled.add(1);
+      });
+    }
+    outstanding = next;
+    if (outstanding.length > 0) sleep(Math.min(150, Math.max(0, deadline - Date.now())) / 1000);
   }
 }
 
@@ -62,11 +123,19 @@ export function teardown(data) {
 }
 
 export function handleSummary(run) {
+  const acceptedCount = run.metrics.payments_accepted?.values.count ?? 0;
+  const acceptanceMillis = run.metrics.payment_batch_acceptance_end?.values.max
+    - run.metrics.payment_batch_post_start?.values.min;
+  const times = run.metrics.payment_settlement_time?.values;
   const results = {
-    iterations: run.metrics.iterations?.values.count,
-    accepted: run.metrics.payments_accepted?.values.count,
-    acceptedPerSecond: run.metrics.payments_accepted?.values.rate,
+    submissions: run.metrics.payment_submissions?.values.count ?? 0,
+    accepted: acceptedCount,
+    acceptedPerSecond: acceptanceMillis > 0 ? acceptedCount * 1000 / acceptanceMillis : null,
     p95PostMillis: run.metrics.payment_post_duration?.values["p(95)"],
+    settled: run.metrics.payments_settled?.values.count ?? 0,
+    medianSettlementMillis: times?.med ?? null,
+    p95SettlementMillis: times?.["p(95)"] ?? null,
+    slowestSettlementMillis: times?.max ?? null,
     checks: run.metrics.checks?.values,
     httpFailures: run.metrics.http_req_failed?.values.passes,
     durationMillis: run.state.testRunDurationMs,
