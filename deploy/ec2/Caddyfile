@@ -1,0 +1,19 @@
+{$SITE_ADDRESS} {
+	encode
+	request_body {
+		max_size 1MB
+	}
+	header {
+		Strict-Transport-Security max-age=86400
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy no-referrer
+		-Server
+	}
+
+	# Metrics and token management stay private. No page uses ";", which could disguise these paths.
+	@private path /actuator /actuator/* /clients /clients/* *;*
+	respond @private 404
+
+	reverse_proxy ledger:8080
+}

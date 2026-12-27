@@ -24,6 +24,27 @@ class RetryLimiterTest {
         assertThat(first.delayMs(Integer.MAX_VALUE)).isEqualTo(300_000);
     }
 
+    @Test void aThreeDayOutageTakesFarFewerRetriesAndNeverRefundsEarly() {
+        assertThat(retriesInAThreeDayOutage(RetryPolicy.fixed(5_000))).isEqualTo(51_839);
+        assertThat(retriesInAThreeDayOutage(PaymentSwitch.Config.standard().retry())).isEqualTo(868);
+    }
+
+    private static int retriesInAThreeDayOutage(RetryPolicy retry) {
+        World world = world(Journal.inMemory(), new PaymentSwitch.Config(2_000, 5 * 60_000, retry, FinalityListener.NONE));
+        world.network.setOffline("BetaBank", true);
+        pay(world, "stuck");
+        world.sim.runFor(3 * 86_400_000L);
+        Payment payment = world.sw.payments().iterator().next();
+        int retries = payment.attempt;
+        assertThat(payment.state()).isEqualTo(Payment.State.CREDIT_UNKNOWN);
+
+        world.network.setOffline("BetaBank", false);
+        world.sim.runFor(60_000);
+        assertThat(payment.state()).isEqualTo(Payment.State.REFUNDED);
+        assertThat(world.audit().problems()).isEmpty();
+        return retries;
+    }
+
     @Test void aThousandStuckPaymentsKeepTheBankLimitAndFinishAfterReconnect() {
         Journal journal = Journal.inMemory();
         World world = world(journal, PaymentSwitch.Config.standard());

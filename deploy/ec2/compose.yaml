@@ -1,0 +1,71 @@
+# Public demo settings, added on top of the compose.yaml in the project root.
+# Use dc.sh to run it. Every secret comes from .env, and Compose stops if one is missing.
+name: idempledgr-public
+
+x-service: &service
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "3"
+
+services:
+  postgres:
+    <<: *service
+    mem_limit: 384m
+    environment:
+      POSTGRES_PASSWORD: ${IDEMPLEDGR_DB_PASSWORD:?Run setup.sh first}
+
+  bank:
+    <<: *service
+    mem_limit: 448m
+    ports: !reset []
+    environment:
+      JAVA_TOOL_OPTIONS: -Xmx192m
+      SPRING_DATASOURCE_PASSWORD: ${IDEMPLEDGR_DB_PASSWORD:?Run setup.sh first}
+      BANK_SIMULATOR_SETTLEMENT_PRIVATE_KEY: ${IDEMPLEDGR_BANK_PRIVATE_KEY:?Run setup.sh first}
+
+  proxy:
+    <<: *service
+    mem_limit: 64m
+
+  ledger:
+    <<: *service
+    mem_limit: 512m
+    ports: !reset []
+    environment:
+      JAVA_TOOL_OPTIONS: -Xmx256m
+      SPRING_DATASOURCE_PASSWORD: ${IDEMPLEDGR_DB_PASSWORD:?Run setup.sh first}
+      IDEMPLEDGR_DEMO_CLIENT_TOKEN: ${IDEMPLEDGR_CLIENT_TOKEN:?Run setup.sh first}
+      IDEMPLEDGR_OPERATORS_DEMO: ${IDEMPLEDGR_OPERATOR_TOKEN:?Run setup.sh first}
+      IDEMPLEDGR_OPERATORS_REVIEWER: ${IDEMPLEDGR_REVIEWER_TOKEN:?Run setup.sh first}
+      IDEMPLEDGR_BANK_SETTLEMENT_PUBLIC_KEY: ${IDEMPLEDGR_BANK_PUBLIC_KEY:?Run setup.sh first}
+      # Anyone can sign in as the demo operator, so it must not issue or revoke client tokens.
+      IDEMPLEDGR_ROLES_DEMO: REVIEW,UPLOAD
+
+  # The only service that the internet can reach.
+  caddy:
+    <<: *service
+    image: caddy:2-alpine
+    mem_limit: 96m
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:?Run setup.sh first}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/ec2/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    depends_on:
+      ledger:
+        condition: service_healthy
+
+  # Left out to save memory. Start them by name if the server has room.
+  prometheus:
+    profiles: [monitoring]
+  grafana:
+    profiles: [monitoring]
+
+volumes:
+  caddy-data:
