@@ -104,7 +104,6 @@ Read [how a payment moves through the system](docs/architecture.md).
 
 ```mermaid
 stateDiagram-v2
-    direction LR
     [*] --> Held: customer pays
     Held --> Paid: bank says credited
     Held --> Refunded: bank says declined
@@ -145,7 +144,7 @@ If the bank has no record, the ledger sends the **same payment ID** again. The b
 ### When a bank file asks for a refund
 
 ```mermaid
-flowchart LR
+flowchart TB
     file["Operator uploads<br/>the bank’s file"] --> signed{"Signed by<br/>the bank?"}
     signed -->|No| refused["Whole file refused"]
     signed -->|"Yes, credited"| paid["Paid"]
