@@ -17,7 +17,7 @@ Each ledger ran 20 payments of ₹35 with every bank reply lost. The simple ledg
 
 ### How I tested it
 
-- Ran 103 tests and model-checked both payment flows in TLA+.
+- Ran 112 tests and model-checked both payment flows in TLA+.
 - Ran 1,000 failure simulations. The banks blocked 6,610 duplicate postings with zero rule violations.
 - Cut retries from 51,839 to 868 in the same simulated three-day bank outage.
 - Rebuilt journals for 100,000 payments in a median of 995.416 ms.
@@ -465,7 +465,7 @@ with its own checksummed journals and never touches the PostgreSQL ledger.
 
 ```sh
 ./run.sh demo          # open http://localhost:8090
-./run.sh test          # 33 interbank tests
+./run.sh test          # 42 interbank tests
 ./run.sh chaos 1000    # random crashes, outages, and lost messages
 ./run.sh model         # TLA+ checks
 ./run.sh bench         # real time with file-backed journals

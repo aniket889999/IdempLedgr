@@ -32,7 +32,7 @@ public final class DemoServer {
 
     private void reset() {
         Path dir = dataRoot.resolve("run" + ++resets);
-        var config = new PaymentSwitch.Config(2_500, 5 * 60_000, RetryPolicy.fixed(4_000), FinalityListener.NONE);
+        var config = new PaymentSwitch.Config(2_500, 5 * 60_000, RetryPolicy.exponential(4_000, 300_000, 1), FinalityListener.NONE);
         world = new World(1, System.currentTimeMillis(), true, name -> Journal.file(dir.resolve(name + ".journal")), config);
         world.network.delays(500, 700);
         world.alpha.openAccount("asha", 10_000_00);

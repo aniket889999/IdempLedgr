@@ -13,7 +13,7 @@ Last updated 26 December 2026. The banks, network, and money are simulated.
 | Live failure demo in the browser | `./run.sh demo` |
 | Maven build, JUnit 5 tests, and GitHub Actions | [`ci.yml`](.github/workflows/ci.yml) |
 
-The [evidence page](docs/evidence.md) records 103 tests, 1,000 chaos runs,
+The [evidence page](docs/evidence.md) records 112 tests, 1,000 chaos runs,
 and both TLA+ model checks.
 
 ## Task tracking
@@ -40,8 +40,8 @@ You need Java 25. The app and `./mvnw test` also need Docker.
 | --- | --- |
 | `docker compose up --build --wait` | The main app at http://localhost:8080 |
 | `./run.sh demo` | The interbank demo at http://localhost:8090 |
-| `./mvnw test` | All 103 tests |
-| `./run.sh test` | All 33 interbank tests |
+| `./mvnw test` | All 112 tests |
+| `./run.sh test` | All 42 interbank tests |
 | `./run.sh chaos 1000` | 1,000 random failure runs |
 | `./run.sh bench` | Real-time file-backed benchmark |
 | `./run.sh drunix queue\|publish <run-directory>` | Optional Drunix outbox |
