@@ -5,4 +5,4 @@
 /.github
 *.log
 *.mp4
-/deploy
+/deploy/ec2

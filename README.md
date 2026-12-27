@@ -94,7 +94,8 @@ payments between runs. If a local port is busy, set `IDEMPLEDGR_PORT`,
 before starting Compose. The demo uses synthetic accounts and its published ports
 listen on localhost.
 
-To put the demo online on one small server, follow the [EC2 guide](deploy/ec2/README.md).
+To put the demo online on one small server, follow the [EC2 guide](deploy/ec2/README.md),
+or use [Render’s free plan](deploy/render/README.md).
 
 ### Speed and scaling
 
