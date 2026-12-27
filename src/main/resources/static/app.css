@@ -1,4 +1,4 @@
-/* Blue is the brand. Green, amber and red are only ever used for payment status. */
+/* Blue is the brand, and also a safe refund. Green, amber and red are only ever used for status. */
 :root {
   color-scheme: light;
   font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
@@ -75,7 +75,8 @@ button:disabled { opacity: .45; cursor: default; }
 .pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .pill.good, .pill.paid { background: var(--green-soft); color: var(--green); }
 .pill.warn, .pill.unknown { background: var(--amber-soft); color: var(--amber); }
-.pill.bad, .pill.refunded { background: var(--red-soft); color: var(--red); }
+.pill.bad { background: var(--red-soft); color: var(--red); }
+.pill.refunded { background: var(--brand-soft); color: var(--brand); }
 .pill.pending { background: var(--brand-soft); color: var(--brand); }
 
 /* Landing page */
@@ -140,7 +141,7 @@ button:disabled { opacity: .45; cursor: default; }
 .who div { flex: 1; min-width: 0; line-height: 1.3; }
 .who button { width: 44px; min-height: 44px; padding: 0; border-color: transparent; color: var(--muted); }
 .controls { grid-area: bar; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 12px; padding: 16px clamp(18px, 3.4vw, 40px) 0; }
-.controls > :empty { display: none; }
+.controls > :empty, .controls .short { display: none; }
 .switch { display: inline-flex; padding: 3px; border-radius: 12px; background: var(--track); }
 .switch button { min-height: 36px; padding: 4px 13px; border: 0; border-radius: 9px; background: none; color: var(--muted); font-size: 13.5px; }
 .switch button[aria-pressed="true"] { background: var(--paper); color: var(--green); box-shadow: 0 1px 3px rgb(23 26 33 / .14); }
@@ -197,7 +198,7 @@ button:disabled { opacity: .45; cursor: default; }
 .flow strong { display: block; font-weight: 600; line-height: 1.3; }
 .flow .done::before, .flow .done:not(:last-child)::after { background: var(--green-fill); color: #fff; }
 .flow .wait::before { background: var(--amber-fill); color: var(--on-amber); }
-.flow .refund::before { background: var(--red-fill); color: #fff; }
+.flow .refund::before { background: var(--brand-fill); color: #fff; }
 .headline { font-size: 18px; font-weight: 600; letter-spacing: -.015em; line-height: 1.35; }
 .headline.money { font-size: 28px; font-weight: 600; letter-spacing: -.02em; }
 .timeline { margin: 12px 0 0; padding-left: 20px; }
@@ -223,7 +224,7 @@ code { font: 13px ui-monospace, "SF Mono", Consolas, monospace; }
 .sides { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 32px; margin-top: 20px; }
 .sides > div { display: grid; grid-template-rows: auto auto auto auto 1fr; }
 .sides > div + div { padding-left: 32px; border-left: 1px solid var(--line); }
-.lost { font-size: clamp(28px, 4vw, 42px); font-weight: 600; line-height: 1.15; letter-spacing: -.02em; color: var(--faint); font-variant-numeric: tabular-nums; }
+.lost { font-size: clamp(28px, 4vw, 42px); font-weight: 600; line-height: 1.15; letter-spacing: -.02em; color: var(--muted); font-variant-numeric: tabular-nums; }
 .lost.bad { color: var(--red); }
 .lost.good { color: var(--green); }
 .lost.plain { color: inherit; }
@@ -275,8 +276,10 @@ code { font: 13px ui-monospace, "SF Mono", Consolas, monospace; }
   .cards { gap: 10px; }
   .signin { padding: 20px; }
   .content { padding: 14px 14px 28px; }
-  .controls { padding: 10px 14px 0; }
-  .switch button { min-height: 38px; padding-inline: 11px; }
+  .controls { gap: 6px 8px; padding: 10px 14px 0; }
+  .controls .full { display: none; }
+  .controls .short { display: inline; }
+  .switch button { min-height: 38px; padding-inline: clamp(6px, 2.9vw, 11px); }
   .balance { grid-template-columns: 1fr auto; gap: 16px 12px; padding: 20px; }
   .balance .button { grid-column: 1 / -1; }
   .flow { grid-template-columns: 1fr; margin-top: 18px; }
@@ -299,3 +302,4 @@ code { font: 13px ui-monospace, "SF Mono", Consolas, monospace; }
   .coach .actions > * { flex: 1; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+@media (max-width: 350px) { .controls .short { display: none; } }

@@ -132,7 +132,14 @@ const stateName = state => ({ PENDING: "Sending", UNKNOWN: "Held safely", PAID: 
 const statePill = state => h("span", { class: "pill " + state.toLowerCase() }, stateName(state));
 const contactName = reference => (CONTACTS.find(contact => contact[1] === reference) || [])[0] ||
   ({ "comparison-demo": "Comparison test", "load-test-recipient": "Load test" })[reference] || reference;
-const clock = value => new Date(value).toLocaleTimeString();
+/** "Today, 6:54 pm" or "26 Dec, 6:54 pm". Seconds are optional. */
+function dateAndTime(value, seconds) {
+  const at = new Date(value);
+  const today = new Date();
+  const day = at.toDateString() === today.toDateString() ? "Today" : at.toLocaleDateString("en-IN",
+    { day: "numeric", month: "short", year: at.getFullYear() === today.getFullYear() ? undefined : "numeric" });
+  return day + ", " + at.toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", second: seconds ? "2-digit" : undefined });
+}
 
 function say(element, text, kind) {
   element.className = "message" + (kind ? " " + kind : "");
@@ -308,7 +315,7 @@ function shell(current, page) {
       h("div", { class: "who" },
         h("div", {}, h("strong", {}, person.name), h("div", { class: "subtle small" }, "Signed in")),
         h("button", { type: "button", onclick: signOut, "aria-label": "Log out", title: "Log out" }, icon(ICONS.logout)))),
-    h("div", { class: "controls" }, h("span", { class: "subtle small" }, "Bank connection"),
+    h("div", { class: "controls" }, h("span", { class: "subtle small" }, h("span", { class: "full" }, "Bank connection"), h("span", { class: "short" }, "Bank")),
       h("div", { class: "switch", role: "group", "aria-label": "Bank connection" }, buttons), themeButton(), message),
     h("main", { class: "content" }, h("div", { id: "coach" }), h("div", { class: "page stack" }, page))));
   drawCoach();
@@ -391,7 +398,7 @@ function paymentList(payments, limit) {
     h("a", { href: "#/payment/" + payment.id },
       h("span", { class: "avatar", "aria-hidden": "true" }, contactName(payment.recipient).charAt(0).toUpperCase()),
       h("span", { style: "min-width:0" }, h("strong", {}, contactName(payment.recipient)),
-        h("span", { class: "subtle small" }, clock(payment.createdAt))),
+        h("span", { class: "subtle small" }, dateAndTime(payment.createdAt))),
       h("span", { class: "end" }, h("span", { class: "money" }, money(payment.amountPaise)), statePill(payment.state))))));
 }
 
@@ -571,7 +578,7 @@ function paymentPage(id) {
     fill(holder,
       h("div", { class: "row between" }, h("p", { class: "headline money" }, money(story.amountPaise)), statePill(story.state)),
       flow(story.state), h("p", { class: "headline", style: "margin-top:22px" }, story.headline),
-      h("ol", { class: "timeline" }, story.steps.map(step => h("li", {}, step.text, h("time", { datetime: step.at }, clock(step.at))))),
+      h("ol", { class: "timeline" }, story.steps.map(step => h("li", {}, step.text, h("time", { datetime: step.at }, dateAndTime(step.at, true))))),
       story.state === "UNKNOWN" && h("p", { class: "subtle small", style: "margin-top:14px" }, "Asked the bank again " + story.bankChecks +
         (story.bankChecks === 1 ? " time" : " times") + ". Next check " + (seconds ? "in " + duration(seconds) : "now") + "."));
     await refreshLink();
@@ -755,6 +762,13 @@ function comparePage() {
   };
   const simple = side("A simple ledger that refunds on timeout");
   const ours = side("IdempLedgr");
+  // Explains the test until there is a result to show.
+  const plan = h("ol", { class: "steps", style: "margin-top:22px" }, [
+    ["Both ledgers send 20 payments", "The bank pays all 20, but every reply is lost."],
+    ["Each ledger decides what to do", "The simple one refunds after a timeout. IdempLedgr holds the money and keeps asking."],
+    ["We check the bank’s own records", "Any payment that was both paid and refunded is money lost."]
+  ].map(([title, text]) => h("li", {}, h("div", {}, h("h3", {}, title), h("p", { class: "subtle" }, text)))));
+  const sides = h("div", { class: "sides", hidden: true }, simple.root, ours.root);
   const fill = (parts, data, done, waiting) => {
     const states = ["waiting", "paid", "refunded"].flatMap(state => Array(data[state]).fill(state));
     [...parts.tiles.children].forEach((tile, index) => { tile.className = states[index] || ""; });
@@ -767,6 +781,8 @@ function comparePage() {
   const show = report => {
     busy = report.phase === "REPLIES_LOST" || report.phase === "BANK_BACK";
     if (report.phase !== "READY") {
+      plan.hidden = true;
+      sides.hidden = false;
       fill(simple, report.simpleLedger, report.phase === "DONE", "waiting");
       fill(ours, report.idempLedgr, report.phase === "DONE", "held safely");
       say(message, { REPLIES_LOST: "The bank gets every payment, but its replies are being lost…", BANK_BACK: "Replies are back. Checking what the bank really did…",
@@ -783,7 +799,7 @@ function comparePage() {
   const enable = () => { run.disabled = busy || link !== "ONLINE"; run.title = link === "ONLINE" || busy ? "" : "Set the bank to Online first"; };
   shell("compare", [h("h1", {}, "Why it matters"),
     h("p", { class: "subtle" }, "Send the same 20 payments of ₹35 through two ledgers while the bank’s replies are lost."),
-    h("section", { class: "panel" }, run, h("div", { class: "sides" }, simple.root, ours.root), message,
+    h("section", { class: "panel" }, run, plan, sides, message,
       h("p", { class: "subtle small" }, "The simple ledger was written for this demo. It is not any real company’s system."))]);
   linkWatchers.add(enable);
   enable();

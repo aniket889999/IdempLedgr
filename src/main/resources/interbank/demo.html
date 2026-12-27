@@ -210,7 +210,7 @@ const person = account => PEOPLE[account] || account;
 const STATUS = {
   DEBIT_PENDING: ["Debiting", ""], DEBIT_UNKNOWN: ["Unknown", "wait"], CREDIT_PENDING: ["Paying", ""],
   CREDIT_UNKNOWN: ["Unknown", "wait"], REFUND_PENDING: ["Refunding", ""],
-  SUCCESS: ["Paid", "good"], REFUNDED: ["Refunded", "bad"], FAILED: ["Failed", "plain"]
+  SUCCESS: ["Paid", "good"], REFUNDED: ["Refunded", "info"], FAILED: ["Failed", "plain"]
 };
 const pill = state => '<span class="pill ' + STATUS[state][1] + '">' + STATUS[state][0] + "</span>";
 
