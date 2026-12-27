@@ -1,3 +1,4 @@
 /.tlc/
 /target/
 bank-key.pem
+/deploy/ec2/.env

@@ -93,6 +93,8 @@ payments between runs. If a local port is busy, set `IDEMPLEDGR_PORT`,
 before starting Compose. The demo uses synthetic accounts and its published ports
 listen on localhost.
 
+To put the demo online on one small server, follow the [EC2 guide](deploy/ec2/README.md).
+
 ### Run the checks
 
 With Java 25 installed and Docker Desktop running, run both commands from the
