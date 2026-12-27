@@ -36,7 +36,7 @@ class LedgerComparison {
     private static final Logger LOG = LoggerFactory.getLogger(LedgerComparison.class);
     private static final int PAYMENTS = 20;
     private static final long AMOUNT_PAISE = 3_500L;
-    private static final Duration LIMIT = Duration.ofSeconds(45);
+    private static final Duration LIMIT = Duration.ofSeconds(120);
 
     enum Phase { READY, REPLIES_LOST, BANK_BACK, DONE, FAILED }
 
