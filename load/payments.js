@@ -34,7 +34,8 @@ export function setup() {
     JSON.stringify({ username: "customer", password: __ENV.CUSTOMER_PASSWORD || "customer-demo" }),
     { headers: { "Content-Type": "application/json" } });
   if (login.status !== 200) fail("Start IdempLedgr with demo mode enabled");
-  const clientHeaders = { Authorization: `Bearer ${login.json("token")}` };
+  const session = login.cookies.idempledgr_session[0].value;
+  const clientHeaders = { Cookie: `idempledgr_session=${session}` };
   const response = http.get(base + "/demo/state", { headers: clientHeaders });
   if (response.status !== 200) fail("Start IdempLedgr with demo mode enabled");
   const demo = response.json();

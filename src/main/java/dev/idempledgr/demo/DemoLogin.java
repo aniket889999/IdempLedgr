@@ -17,8 +17,8 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.server.ResponseStatusException;
 
 /**
- * Signs in the three demo users. A correct password returns the API token for that user, and the ledger
- * checks that token on every later request. The accounts are shared demo accounts, not personal ones.
+ * Checks the passwords of the three demo users and knows the API token of each one. The ledger checks that
+ * token on every request. The accounts are shared demo accounts, not personal ones.
  */
 @Component
 @ConditionalOnProperty(name = "idempledgr.demo.enabled", havingValue = "true")
@@ -42,7 +42,7 @@ class DemoLogin {
                 "reviewer", new Login(Kind.REVIEWER, reviewerPassword, operators.operators().get("reviewer")));
     }
 
-    Session signIn(String username, String password) {
+    Kind signIn(String username, String password) {
         Login login = username == null ? null : logins.get(username.strip().toLowerCase(Locale.ROOT));
         // Compare a password even for an unknown name, so both failures look the same.
         boolean matches = MessageDigest.isEqual(digest(password == null ? "" : password),
@@ -50,7 +50,12 @@ class DemoLogin {
         if (login == null || !matches || login.token() == null) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Wrong username or password");
         }
-        return new Session(login.kind(), login.token());
+        return login.kind();
+    }
+
+    /** Returns null when no such user is configured. */
+    String token(Kind kind) {
+        return logins.get(kind.name().toLowerCase(Locale.ROOT)).token();
     }
 
     /** Accepts any signed-in demo user. */
@@ -74,6 +79,4 @@ class DemoLogin {
     }
 
     private record Login(Kind kind, String password, String token) {}
-
-    record Session(Kind role, String token) {}
 }

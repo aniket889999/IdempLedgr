@@ -30,7 +30,7 @@ import tools.jackson.databind.ObjectMapper;
 import static org.assertj.core.api.Assertions.assertThat;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
-        "idempledgr.demo.enabled=true", "idempledgr.operators.demo=test-operator", "idempledgr.roles.demo=REVIEW,UPLOAD", "idempledgr.outbox.enabled=false", "idempledgr.resolver.enabled=false"
+        "idempledgr.demo.enabled=true", "idempledgr.cache.overview-lifetime=0s", "idempledgr.operators.demo=test-operator", "idempledgr.roles.demo=REVIEW,UPLOAD", "idempledgr.outbox.enabled=false", "idempledgr.resolver.enabled=false"
 })
 @Testcontainers
 class DemoObservabilityTest {
@@ -125,21 +125,52 @@ class DemoObservabilityTest {
 
         JsonNode customer = json.readTree(signIn("customer", "customer-demo").body());
         assertThat(customer.path("role").stringValue()).isEqualTo("CUSTOMER");
-        String bearer = "Bearer " + customer.path("token").stringValue();
+        assertThat(customer.has("token")).isFalse();
+        String cookie = cookie(signIn("customer", "customer-demo"));
         UUID mine = pay("wallet-mine", SENDER);
         UUID someoneElses = pay("wallet-other", new UUID(0L, 102L));
-        String wallet = send(request("/demo/wallet").setHeader("Authorization", bearer).GET()).body();
+        String wallet = send(withCookie("/demo/wallet", cookie).GET()).body();
         assertThat(wallet).contains(mine.toString()).doesNotContain(someoneElses.toString());
-        assertThat(send(request("/review").setHeader("Authorization", bearer).GET()).statusCode()).isEqualTo(401);
+        assertThat(send(withCookie("/review", cookie).GET()).statusCode()).isEqualTo(401);
 
         JsonNode operator = json.readTree(signIn("operator", "operator-demo").body());
         assertThat(operator.path("role").stringValue()).isEqualTo("OPERATOR");
-        String token = operator.path("token").stringValue();
-        assertThat(send(request("/demo/state").setHeader("X-Operator-Token", token).GET()).statusCode()).isEqualTo(200);
-        assertThat(send(request("/demo/wallet").setHeader("Authorization", "").setHeader("X-Operator-Token", token).GET())
-                .statusCode()).isEqualTo(401);
-        assertThat(send(request("/settlement-declines/" + mine + "/approval").setHeader("X-Operator-Token", token)
+        String staff = cookie(signIn("operator", "operator-demo"));
+        assertThat(send(withCookie("/demo/state", staff).GET()).statusCode()).isEqualTo(200);
+        assertThat(send(withCookie("/demo/wallet", staff).GET()).statusCode()).isEqualTo(401);
+        assertThat(send(withCookie("/settlement-declines/" + mine + "/approval", staff)
                 .POST(HttpRequest.BodyPublishers.noBody())).statusCode()).isEqualTo(403);
+    }
+
+    @Test
+    void theBrowserNeverReceivesAnApiTokenAndCannotForgeALogin() throws Exception {
+        for (String user : List.of("customer", "operator")) {
+            HttpResponse<String> response = signIn(user, user + "-demo");
+            String header = response.headers().firstValue("Set-Cookie").orElseThrow();
+            assertThat(header).contains("HttpOnly", "SameSite=Strict");
+            assertThat(header + response.body()).doesNotContain("idempledgr-local-client", "test-operator");
+        }
+        assertThat(send(request("/app.js").GET()).body()).doesNotContain("idempledgr-local", "Bearer ");
+
+        String[] parts = cookie(signIn("customer", "customer-demo")).split("[=.]");
+        String name = parts[0] + "=";
+        long expires = Long.parseLong(parts[2]);
+        for (String forged : List.of("OPERATOR." + expires + "." + parts[3], "CUSTOMER." + (expires + 60) + "." + parts[3],
+                "CUSTOMER." + expires + ".", "REVIEWER." + expires + "." + parts[3], "CUSTOMER.x.y", "nonsense")) {
+            assertThat(send(withCookie("/demo/state", name + forged).GET()).statusCode()).as(forged).isEqualTo(401);
+        }
+        HttpResponse<String> signedOut = send(withCookie("/demo/session", name + "x").DELETE());
+        assertThat(signedOut.statusCode()).isEqualTo(204);
+        assertThat(signedOut.headers().firstValue("Set-Cookie").orElseThrow()).contains("Max-Age=0");
+    }
+
+    private static String cookie(HttpResponse<String> response) {
+        return response.headers().firstValue("Set-Cookie").orElseThrow().split(";")[0];
+    }
+
+    private HttpRequest.Builder withCookie(String path, String cookie) {
+        return HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path)).timeout(Duration.ofSeconds(5))
+                .header("Cookie", cookie);
     }
 
     private HttpResponse<String> signIn(String username, String password) throws Exception {

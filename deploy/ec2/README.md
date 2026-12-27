@@ -50,7 +50,10 @@ certificate can take a minute.
 
 ## What the public setup changes
 
-- Only the web server is open to the internet. The database, bank, and bank proxy are not.
+- Only the web server is open to the internet. The database, Redis, bank, and bank proxy are not.
+- Two copies of the ledger run behind the web server. If one stops, the other takes over.
+  Both are on one server, so this does not protect against the server itself stopping.
+- Each visitor address has a limit on logins, changes and reads per minute.
 - The database password, API tokens, and bank signing key are new and random. They are
   in `deploy/ec2/.env`, which Git ignores. Do not share that file.
 - The demo operator cannot issue or revoke client tokens, and metrics are not public.
@@ -58,9 +61,8 @@ certificate can take a minute.
 - All demo payments are deleted every night at 03:30 India time.
 - Prometheus and Grafana are left out to save memory.
 
-The demo passwords are still public, because visitors need them. There is no limit on
-how many requests one visitor can send, and visitors share the same balance and bank
-switch. Before a live presentation, run the reset command below.
+The demo passwords are still public, because visitors need them. Visitors share the same
+balance and bank switch, and people on the same network share one request limit. Before a live presentation, run the reset command below.
 
 The two-bank **Break a payment** demo is a separate program and is not included.
 

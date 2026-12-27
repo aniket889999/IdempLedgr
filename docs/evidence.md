@@ -265,6 +265,22 @@ retry count and every scenario in the live demo. They found that skipping a day
 during an outage froze the demo page, because it still retried every four
 seconds. The demo now uses the growing delay.
 
+Three more tests bring the total to 115. All 115 passed on 27 December 2026.
+
+| Claim | Test | What it shows |
+| --- | --- | --- |
+| Two copies can share the work | `TwoCopiesTest` | 240 payments through two copies were each sent to the bank once. Logins and request limits worked across both, and payments continued after Redis was stopped |
+| Longer lists do not need more queries | `QueryCountTest` | The wallet, overview and statement used the same number of queries for 1 and 15 payments |
+| API tokens stay on the server | `DemoObservabilityTest.theBrowserNeverReceivesAnApiTokenAndCannotForgeALogin` | The browser gets only a signed `HttpOnly` cookie, and changed cookies get `401` |
+
+The EC2 setup was also run on one laptop over HTTPS, with two copies of the ledger:
+
+- One copy was killed while 60 payments were being sent. After retries with the same
+  keys, all 60 were paid and the sender was charged once for each.
+- The staff overview served about 2,300 to 3,100 reads a second with the one-second
+  cache and 1,100 to 1,500 without it, for 20 readers at once.
+- The k6 load test settled 1,000 of 1,000 payments with no failed requests.
+
 The existing GitHub Actions workflow runs Maven `verify`, both model checks,
 the 1,000-run chaos command, and Compose validation.
 

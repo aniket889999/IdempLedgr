@@ -91,7 +91,17 @@ function icon(path) {
   return svg;
 }
 
-const loading = (rows = 3) => h("div", { class: "loading", role: "status", "aria-label": "Loading" }, Array.from({ length: rows }, () => h("i")));
+// Grey shapes that hold the place of the content while it loads.
+const bone = (width, kind) => h("i", { class: "bone" + (kind ? " " + kind : ""), style: "width:" + width, "aria-hidden": "true" });
+const skeleton = (...shapes) => h("div", { class: "skeleton", role: "status", "aria-label": "Loading" }, shapes.flat());
+const repeat = (count, shape) => Array.from({ length: count }, (_, index) => shape(index));
+const listSkeleton = rows => skeleton(repeat(rows, index => h("div", { class: "bone-row" }, bone("42px", "round"),
+  h("div", {}, bone(["46%", "34%", "40%"][index % 3]), bone("24%", "thin")), h("div", { class: "end" }, bone("64px"), bone("48px", "thin")))));
+const storySkeleton = () => skeleton(h("div", { class: "row between" }, bone("120px", "tall"), bone("80px")),
+  h("div", { class: "bone-steps" }, repeat(3, () => h("div", {}, bone("28px", "dot"), bone("70%"), bone("50%", "thin")))), bone("62%", "tall"), bone("80%"), bone("72%"));
+const taskSkeleton = () => skeleton(bone("34%", "tall"), bone("68%"), bone("170px", "button-size"));
+const overviewSkeleton = () => skeleton(h("section", { class: "panel totals" }, repeat(4, () => h("div", {}, bone("60%", "thin"), bone("80%", "tall")))),
+  h("section", { class: "panel" }, bone("30%", "tall"), repeat(5, () => h("div", { class: "bone-cells" }, bone("70%"), bone("60%"), bone("50%")))));
 
 const empty = (path, title, text, action) => h("div", { class: "empty" }, icon(path), h("h3", {}, title), h("p", { class: "subtle" }, text), action);
 
@@ -146,13 +156,9 @@ function say(element, text, kind) {
   element.textContent = text;
 }
 
-/** Calls the ledger with the signed-in user's own token. */
+/** Calls the ledger. The browser sends the login cookie, which this script cannot read. */
 async function api(path, options = {}) {
   const headers = { ...options.headers };
-  if (session) {
-    if (session.role === "CUSTOMER") headers.Authorization = "Bearer " + session.token;
-    else headers["X-Operator-Token"] = session.token;
-  }
   let body = options.body;
   if (options.json !== undefined) {
     headers["Content-Type"] = "application/json";
@@ -185,6 +191,7 @@ function go(page) {
 }
 
 function signOut() {
+  fetch("/demo/session", { method: "DELETE" }).catch(() => {});
   session = null;
   draft = null;
   sessionStorage.removeItem(SESSION);
@@ -403,9 +410,9 @@ function paymentList(payments, limit) {
 }
 
 function homePage() {
-  const balance = h("strong", {}, "—");
-  const held = h("strong", {}, "—");
-  const recent = h("div", {}, loading());
+  const balance = h("strong", {}, bone("190px", "fill"));
+  const held = h("strong", {}, bone("90px", "fill"));
+  const recent = h("div", {}, listSkeleton(5));
   shell("home", [
     h("h1", {}, "Your account"),
     h("section", { class: "panel balance", "aria-label": "Balance" },
@@ -437,7 +444,7 @@ function replaceKeepingFocus(holder, content) {
 }
 
 function paymentsPage() {
-  const all = h("div", {}, loading());
+  const all = h("div", {}, listSkeleton(8));
   shell("payments", [h("h1", {}, "My payments"),
     h("p", { class: "subtle" }, "Select a payment to see where the money is. The latest 15 are shown."),
     h("section", { class: "panel" }, all)]);
@@ -547,10 +554,10 @@ function flow(state) {
 }
 
 function paymentPage(id) {
-  const holder = h("div", {}, loading());
+  const holder = h("div", {}, storySkeleton());
   const last = JSON.parse(sessionStorage.getItem(LAST) || "null");
   const message = h("p", { class: "message", role: "status" });
-  const repeat = last && last.id === id ? h("section", { class: "panel" },
+  const again = last && last.id === id ? h("section", { class: "panel" },
     h("h2", {}, "What if you press Pay twice?"),
     h("p", { class: "subtle" }, "Send exactly the same request again and see if you are charged twice."),
     h("button", { type: "button", style: "margin-top:14px", onclick: async event => {
@@ -564,7 +571,7 @@ function paymentPage(id) {
       button.disabled = false;
     } }, "Send it again"), message) : null;
   shell("payments", [h("a", { href: "#/payments" }, "← My payments"), h("h1", {}, "Where is my money?"),
-    h("section", { class: "panel" }, holder), repeat]);
+    h("section", { class: "panel" }, holder), again]);
   return live(async active => {
     let story;
     try { story = (await api("/payments/" + encodeURIComponent(id) + "/story")).body; }
@@ -597,7 +604,7 @@ function badge(count) {
 const taskCount = review => review.waitingDeclines.length + review.conflicts.length + review.overduePayments.length;
 
 function overviewPage() {
-  const holder = h("div", { class: "stack" }, loading());
+  const holder = h("div", { class: "stack" }, overviewSkeleton());
   shell("overview", [h("h1", {}, "Ledger overview"),
     h("p", { class: "subtle" }, "Every rupee is in exactly one place. The ledger checks this all the time."), holder]);
   return live(async active => {
@@ -682,7 +689,7 @@ function filesPage() {
       showOriginal();
     } catch (error) { say(message, error.message, "bad"); }
   } }, "Get today’s bank file");
-  const held = h("p", { class: "subtle" });
+  const held = h("p", { class: "subtle" }, bone("220px"));
   shell("files", [h("h1", {}, "Bank files"),
     h("p", { class: "subtle" }, "The bank sends a signed list of what it really paid. It can finish held payments even when the live connection is down."),
     h("section", { class: "panel" }, held, h("div", { class: "row", style: "margin-top:14px" }, get, tamper, upload), message, results,
@@ -699,7 +706,7 @@ function filesPage() {
 
 function approvalsPage() {
   const message = h("p", { class: "message", role: "status" });
-  const holder = h("div", {}, loading());
+  const holder = h("div", {}, taskSkeleton());
   let shown = "";
   shell("approvals", [h("h1", {}, "Approvals"),
     h("p", { class: "subtle" }, "A bank file alone can never refund money. You approve it, and the ledger asks the bank one more time."),

@@ -30,12 +30,31 @@ services:
     <<: *service
     mem_limit: 64m
 
+  # Shares request limits and the cached overview between the ledger copies. Nothing in it is kept.
+  redis:
+    <<: *service
+    image: redis:8-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "32mb", "--maxmemory-policy", "allkeys-lru"]
+    mem_limit: 64m
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  # Caddy spreads visitors over these copies. They share the payment queue in PostgreSQL.
   ledger:
     <<: *service
-    mem_limit: 512m
+    mem_limit: 448m
+    deploy:
+      replicas: 2
     ports: !reset []
     environment:
-      JAVA_TOOL_OPTIONS: -Xmx256m
+      JAVA_TOOL_OPTIONS: -Xmx192m
+      IDEMPLEDGR_REDIS_URL: redis://redis:6379
+      IDEMPLEDGR_RATE_LIMIT_ENABLED: "true"
+      # Caddy is the only way in, so its note of the visitor's address and HTTPS can be trusted.
+      SERVER_FORWARD_HEADERS_STRATEGY: native
       SPRING_DATASOURCE_PASSWORD: ${IDEMPLEDGR_DB_PASSWORD:?Run setup.sh first}
       IDEMPLEDGR_DEMO_CLIENT_TOKEN: ${IDEMPLEDGR_CLIENT_TOKEN:?Run setup.sh first}
       IDEMPLEDGR_OPERATORS_DEMO: ${IDEMPLEDGR_OPERATOR_TOKEN:?Run setup.sh first}
@@ -43,6 +62,9 @@ services:
       IDEMPLEDGR_BANK_SETTLEMENT_PUBLIC_KEY: ${IDEMPLEDGR_BANK_PUBLIC_KEY:?Run setup.sh first}
       # Anyone can sign in as the demo operator, so it must not issue or revoke client tokens.
       IDEMPLEDGR_ROLES_DEMO: REVIEW,UPLOAD
+    depends_on:
+      redis:
+        condition: service_healthy
 
   # The only service that the internet can reach.
   caddy:
