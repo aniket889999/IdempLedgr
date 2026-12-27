@@ -150,4 +150,4 @@ when it applies the final answer.
   1,000 payments. The evidence page records the hardware and measured results.
 
 See the [evidence page](evidence.md) for the model-to-code comparison and
-[README](../README.md#run-the-demo) to start the stack or watch the demo.
+[guide](guide.md#run-the-demo) to start the stack or watch the demo.
