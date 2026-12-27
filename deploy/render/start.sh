@@ -16,6 +16,7 @@ run_bank() {
 }
 
 run_ledger() {
+  # Visitors reach Render through Cloudflare, which puts each visitor's address in CF-Connecting-IP.
   # Only the web pages and the API are public. Health and metrics stay on a private port.
   IDEMPLEDGR_DEMO_ENABLED=true IDEMPLEDGR_RATE_LIMIT_ENABLED=true \
   IDEMPLEDGR_ROLES_DEMO=REVIEW,UPLOAD IDEMPLEDGR_ROLES_REVIEWER=REVIEW,APPROVE \
@@ -23,6 +24,7 @@ run_ledger() {
   IDEMPLEDGR_OUTBOX_WORKERS=10 IDEMPLEDGR_RESOLVER_WORKERS=8 \
   IDEMPLEDGR_OUTBOX_POLL_INTERVAL=500ms IDEMPLEDGR_RESOLVER_POLL_INTERVAL=2s \
   SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE=12 SERVER_FORWARD_HEADERS_STRATEGY=native \
+  SERVER_TOMCAT_REMOTEIP_REMOTE_IP_HEADER=CF-Connecting-IP \
   SERVER_PORT="${PORT:-10000}" MANAGEMENT_SERVER_PORT=8079 MANAGEMENT_SERVER_ADDRESS=127.0.0.1 \
     exec java "${java_options[@]}" -Xmx112m "$@" -jar /apps/ledger/app.jar "$wait_longer"
 }
