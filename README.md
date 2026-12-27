@@ -17,7 +17,7 @@ Each ledger ran 20 payments of ₹35 with every bank reply lost. The simple ledg
 
 ### How I tested it
 
-- Ran 112 tests and model-checked both payment flows in TLA+.
+- Ran 115 tests and model-checked both payment flows in TLA+.
 - Ran 1,000 failure simulations. The banks blocked 6,610 duplicate postings with zero rule violations.
 - Cut retries from 51,839 to 868 in the same simulated three-day bank outage.
 - Rebuilt journals for 100,000 payments in a median of 995.416 ms.
@@ -73,8 +73,9 @@ comes from the bank’s own records. The simple ledger is a simulation written f
 this demo and is not any real company’s system. The simulator leaves its payments
 out of IdempLedgr’s settlement file.
 
-A correct password returns that user’s API token, and the ledger checks the token
-and its role on every request. These are shared demo accounts. To change the
+A correct password opens a 12-hour session in a signed cookie that page scripts
+cannot read. The API tokens stay on the server, which adds the right one to each
+request and checks its role. These are shared demo accounts. To change the
 passwords outside Compose, set `IDEMPLEDGR_DEMO_CUSTOMER_PASSWORD`,
 `IDEMPLEDGR_DEMO_OPERATOR_PASSWORD`, and `IDEMPLEDGR_DEMO_REVIEWER_PASSWORD`.
 
@@ -93,7 +94,23 @@ payments between runs. If a local port is busy, set `IDEMPLEDGR_PORT`,
 before starting Compose. The demo uses synthetic accounts and its published ports
 listen on localhost.
 
-To put the demo online on one small server, follow the [EC2 guide](deploy/ec2/README.md).
+To put the demo online on one small server, follow the [EC2 guide](deploy/ec2/README.md),
+or use [Render’s free plan](deploy/render/README.md).
+
+### Speed and scaling
+
+| Part | How it works |
+| --- | --- |
+| Payment queue | A PostgreSQL table. Workers claim rows with `SKIP LOCKED`, so several copies of the ledger can share it |
+| Copies of the ledger | The EC2 setup runs two behind Caddy. If one stops, visitors move to the other |
+| Redis | Shares request limits and the staff overview between copies. The overview may be one second old |
+| Request limits | Each address gets 20 logins, 60 changes and 1,200 reads a minute. Off by default, on in the EC2 setup |
+
+Balances, payments and approvals always come from PostgreSQL, never from Redis. If
+Redis stops, each copy uses its own memory and payments continue. `TwoCopiesTest`
+checks this, and `QueryCountTest` checks that longer lists do not need more queries.
+
+Set `IDEMPLEDGR_REDIS_URL` and `IDEMPLEDGR_RATE_LIMIT_ENABLED=true` to use both elsewhere.
 
 ### Run the checks
 

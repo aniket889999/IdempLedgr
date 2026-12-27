@@ -2,9 +2,13 @@ package dev.idempledgr.demo;
 
 import dev.idempledgr.operator.Operators;
 import dev.idempledgr.operator.Operators.Role;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
@@ -25,22 +29,34 @@ class DemoController {
     private final BankProxy proxy;
     private final LedgerComparison comparison;
     private final DemoLogin login;
+    private final DemoSessions sessions;
+    private final OverviewCache overview;
     private final BankFilePortal files;
     private final Operators operators;
 
     DemoController(DemoData data, BankProxy proxy, LedgerComparison comparison, DemoLogin login,
-                   BankFilePortal files, Operators operators) {
+                   DemoSessions sessions, OverviewCache overview, BankFilePortal files, Operators operators) {
         this.data = data;
         this.proxy = proxy;
         this.comparison = comparison;
         this.login = login;
+        this.sessions = sessions;
+        this.overview = overview;
         this.files = files;
         this.operators = operators;
     }
 
     @PostMapping("/session")
-    DemoLogin.Session signIn(@RequestBody Credentials credentials) {
-        return login.signIn(credentials.username(), credentials.password());
+    ResponseEntity<Session> signIn(@RequestBody Credentials credentials, HttpServletRequest request) {
+        DemoLogin.Kind kind = login.signIn(credentials.username(), credentials.password());
+        return ResponseEntity.ok().header(HttpHeaders.SET_COOKIE, sessions.open(kind, request.isSecure()).toString())
+                .body(new Session(kind));
+    }
+
+    @DeleteMapping("/session")
+    ResponseEntity<Void> signOut(HttpServletRequest request) {
+        return ResponseEntity.noContent()
+                .header(HttpHeaders.SET_COOKIE, sessions.close(request.isSecure()).toString()).build();
     }
 
     @GetMapping("/wallet")
@@ -49,11 +65,11 @@ class DemoController {
         return data.wallet();
     }
 
-    @GetMapping("/state")
-    DemoData.State state(@RequestHeader(name = AUTH, required = false) String client,
+    @GetMapping(value = "/state", produces = MediaType.APPLICATION_JSON_VALUE)
+    String state(@RequestHeader(name = AUTH, required = false) String client,
                          @RequestHeader(name = Operators.HEADER, required = false) String operator) {
         login.requireAnyone(client, operator);
-        return data.state();
+        return overview.read();
     }
 
     @GetMapping("/bank-link")
@@ -98,6 +114,8 @@ class DemoController {
         login.requireAnyone(client, operator);
         return comparison.report();
     }
+
+    record Session(DemoLogin.Kind role) {}
 
     record Credentials(String username, String password) {}
 

@@ -69,11 +69,22 @@ resume after a process stops, and the claim checks protect against stale results
 ## The demo app
 
 The app is plain HTML, CSS, and JavaScript served by the ledger in demo mode.
-`POST /demo/session` checks a password and returns the API token of the customer,
-operator, or reviewer. Every later call carries that token, so the server enforces
-the roles and the pages only hide what a user cannot do. `/demo/wallet` returns
+`POST /demo/session` checks a password and sets a signed `HttpOnly` cookie. On every
+later call the server adds that user’s API token, so the browser never holds it. The
+server enforces the roles, and the pages only hide what a user cannot do. `/demo/wallet` returns
 one customer account. `/demo/bank-file` downloads the bank’s signed file directly
 from the bank, not through the live link that the demo can break.
+
+## Running several copies
+
+Copies of the ledger share PostgreSQL. Each worker claims a payment with `FOR UPDATE
+SKIP LOCKED`, so no second broker is needed and two copies do not send the same claim.
+Redis is optional. It shares request limits and a one-second copy of the staff overview.
+It never holds a balance, a payment or a lock. While it is down, each copy counts
+requests and caches the overview in its own memory.
+
+The comparison below keeps its progress in one copy, so the load balancer keeps each
+visitor on the same copy.
 
 ## The demo comparison
 

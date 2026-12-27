@@ -1,0 +1,8 @@
+[
+  {
+    "name": "bank",
+    "listen": "127.0.0.1:8666",
+    "upstream": "127.0.0.1:8081",
+    "enabled": true
+  }
+]
