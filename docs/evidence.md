@@ -284,6 +284,20 @@ The EC2 setup was also run on one laptop over HTTPS, with two copies of the ledg
 The existing GitHub Actions workflow runs Maven `verify`, both model checks,
 the 1,000-run chaos command, and Compose validation.
 
+## Live demo checks
+
+On 27 December 2026 the [live demo](https://idempledgr.onrender.com) ran on Render's
+free plan, built from `7f14940`. A script used it as a visitor, and all 15 checks passed:
+
+- A payment was paid, and a payment with a lost bank reply stayed held until the
+  bank's signed file finished it. An edited file was refused.
+- The comparison lost ₹700 in the simple ledger and ₹0 in IdempLedgr.
+- The login cookie was `HttpOnly`, `Secure` and `SameSite=Strict`, and logging out ended
+  the session. The browser received no API token.
+- Metrics, client tokens and the public default key were not reachable.
+- The 21st login attempt within a minute got `429`. A forged address did not avoid the
+  limit. This was not checked from two different networks.
+
 ## What this prototype does not do
 
 - It uses synthetic accounts and a simulated bank. It has no connection to a
@@ -291,8 +305,8 @@ the 1,000-run chaos command, and Compose validation.
 - Client and operator tokens are shared secrets. There are no personal user
   accounts or sign-in through an identity provider. Operator tokens change only
   when the configuration changes. The demo
-  sign-in uses three shared accounts with published passwords, has no lockout
-  after wrong passwords, and is only for synthetic money on localhost.
+  sign-in uses three shared accounts with published passwords. The public setups
+  limit each address to 20 logins a minute, but there is no account lockout.
 - The ledger trusts a live final answer from the bank. If the bank contradicts
   itself later, the ledger flags the conflict but cannot take the money back.
 - One bank key is configured at a time. A signed file is trusted for `CREDITED`
