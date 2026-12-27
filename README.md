@@ -115,7 +115,7 @@ stateDiagram-v2
     Refunded --> [*]
 ```
 
-There is no path from silence to a refund.
+Silence alone never causes a refund. Only a “declined” from the bank does.
 
 ### When the bank’s reply is lost
 
